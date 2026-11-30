@@ -60,14 +60,16 @@ class ChaosMode(TriggerTask):
         self.default_config['装备1号位优先级'] = ["蚀化臂铠"]
         self.default_config['装备2号位优先级'] = ["拷问工具箱"]
         self.default_config['装备3号位优先级'] = ["异象石碑"]
+        self.default_config['指定装备'] = ""
+        self.default_config['不毕业不换图'] = False
         self.default_config['刻印刷取'] = False
         self.default_config['首层未刷到刻印重开'] = False
         self.default_config['最终战前已命中词条至少为多少'] = 0
         self.default_config['刻印优先级'] = []
         self.default_config['卡牌奖励优先级'] = ["梦之边境"]
         self.default_config['指定记忆卡牌'] = ""
-        self.default_config['加工记忆'] = False
         self.default_config['加工记忆词条'] = ""
+        self.default_config['优先训练'] = False
         self.default_config['首层刷特定闪光'] = False
         self.default_config['刷空档'] = False
         self.default_config['优先使用金币治疗'] = True
@@ -140,11 +142,20 @@ class ChaosMode(TriggerTask):
         self.config_description['商店刷新信用点阈值'] = (
             "德朗商店免费刷新次数用完后，仅当信用点大于该值且足够支付刷新价格时才付费刷新。"
         )
-        self.config_description['加工记忆'] = (
-            "开启后，在记忆雕琢界面若当前记忆卡牌未命中“加工记忆词条”，会先点击左侧“记忆加工”转换词条，再点击右侧“记忆雕琢”强化。"
-        )
         self.config_description['加工记忆词条'] = (
-            "开启“加工记忆”时生效：填写目标记忆卡牌词条关键字（多个候选词条可用逗号分隔），无需完整填写，字序与游戏原文一致即可。"
+            "填写目标记忆卡牌词条关键字（多个候选词条可用逗号分隔），留空不加工；"
+            "在记忆雕琢界面若未命中会先点击左侧“记忆加工”转换词条，再点击右侧“记忆雕琢”强化。"
+        )
+        self.config_description['优先训练'] = (
+            "开启后，在休息点不再冥想和休息，优先点击右上角“训练”获取中立卡牌；"
+            "未命中“卡牌奖励优先级”时跳过并确认返回，随后继续执行商店等后续流程。"
+        )
+        self.config_description['指定装备'] = (
+            "填写目标装备名称（多个可用逗号分隔），留空不生效；填写后在第1层中继检查点（结算节点）全部操作完成后若仍未获得任意指定装备，直接退出重开。"
+        )
+        self.config_description['不毕业不换图'] = (
+            "开启后，在第2层最后一个休息点全部操作完成后（最终Boss前），若刷存档主战员3个位置的装备未全部满足各自装备优先级第1位，"
+            "则退出并强制删档重来；若同时开启“刻印刷取”，还会额外要求3个槽位的刻印全部为“刻印优先级”第1位（优先级高于“最终战前已命中词条至少为多少”）。"
         )
         self.config_description['刻印刷取'] = (
             "开启后，在事件/战斗/商店获得装备时自动识别光明/黑暗刻印并按“刻印优先级”刷取与替换；开启后词条优先级高于装备优先级。"
@@ -163,6 +174,12 @@ class ChaosMode(TriggerTask):
         )
         self.config_description['拉黑命运'] = (
             "命运选择界面避开名称或效果描述命中关键字的命运（如“领导力”“中立”等）；若三个命运均被拉黑则自动跳过。"
+        )
+        self.config_description['指定记忆卡牌'] = (
+            "赛季卡厄思第1层通关后选择记忆卡牌时匹配的关键字；留空则不刷取特定记忆卡牌，直接随机选卡继续第2层；填写关键字则会在5次重新搜索用尽仍未命中时退出重来。"
+        )
+        self.config_description['面具卡牌刻印'] = (
+            "支持填写 1 个或 2 个目标词条（用逗号/中文逗号/换行分隔）。填 1 个时两个槽位均刷取该词条；填 2 个时不分先后分别刷取这两种词条（最终凑齐 1+2）。"
         )
 
     def load_config(self):

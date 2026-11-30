@@ -1170,16 +1170,46 @@ def _clean_match(name, target):
     return cleaned == target
 
 
+def _sort_ocr_boxes_reading_order(boxes):
+    """按阅读顺序（纵向重叠>=50%归为同一行，行内从左到右，行间从上到下）排序OCR框。"""
+    if len(boxes) <= 1:
+        return list(boxes)
+    ordered_y = sorted(boxes, key=lambda b: (b.y + b.height / 2, b.x))
+    rows = []
+    for box in ordered_y:
+        top = box.y
+        bottom = box.y + box.height
+        height = max(1, box.height)
+        placed = False
+        for row in rows:
+            row_top = sum(b.y for b in row) / len(row)
+            row_bottom = sum(b.y + b.height for b in row) / len(row)
+            row_height = max(1.0, row_bottom - row_top)
+            overlap = min(bottom, row_bottom) - max(top, row_top)
+            if overlap >= 0.5 * min(height, row_height):
+                row.append(box)
+                placed = True
+                break
+        if not placed:
+            rows.append([box])
+    rows.sort(key=lambda row: sum(b.y + b.height / 2 for b in row) / len(row))
+    result = []
+    for row in rows:
+        row.sort(key=lambda b: b.x)
+        result.extend(row)
+    return result
+
+
 def _get_region_text(task: TriggerTask, region):
-    """获取指定区域内所有OCR文本，去除空白后用"".join拼接返回。"""
+    """获取指定区域内所有OCR文本，按阅读顺序排序后用"".join拼接返回。"""
     x1, y1, x2, y2 = region
-    texts = [
-        b.name.strip() for b in task.all_texts
+    boxes = [
+        b for b in task.all_texts
         if x1 <= (b.x + b.width / 2) / task.width <= x2
         and y1 <= (b.y + b.height / 2) / task.height <= y2
         and b.name.strip()
     ]
-    return "".join(texts)
+    return "".join(b.name.strip() for b in _sort_ocr_boxes_reading_order(boxes))
 
 
 def _region_text_debug_info(task: TriggerTask, region):
@@ -1390,7 +1420,7 @@ def select_card(task: TriggerTask, card_names, count=1, action=""):
         """刷空档时优先移除目标主战员同一排的卡牌。"""
         if not prefer_target_member_row or selected >= count:
             return False
-        if not task.feature_exists("target_member_in_select_card"):
+        if not _has_valid_target_member_feature(task, "target_member_in_select_card"):
             return False
         target_member = task.find_one(
             feature_name="target_member_in_select_card",
@@ -1905,8 +1935,8 @@ def handle_refine_equipment_credit(task: TriggerTask):
 
 
 def handle_center_confirm(task: TriggerTask):
-    """页面中央的"确认"按钮。"""
-    confirm_region = (0.009, 0.168, 0.977, 0.875)
+    """页面中央的"确认"按钮（限定中央弹窗区域，避免误触事件卡片文案）。"""
+    confirm_region = (0.42, 0.52, 0.80, 0.76)
     box = next(
         (
             text_box
@@ -2049,26 +2079,73 @@ def handle_destiny_choice(task: TriggerTask):
     return False
 
 
+_TARGET_MEMBER_FEATURE_NAMES = (
+    "target_member",
+    "target_member_small",
+    "target_member_in_select_card",
+    "target_member_tiny",
+    "target_member_in_mask_card",
+    "target_member_large",
+)
+
+
+def _clear_target_member_features(task: TriggerTask):
+    """清除内存与磁盘上缓存的刷存档主战员头像特征，防止切换队伍或主战员后误用旧头像。"""
+    executor = getattr(task, "executor", None)
+    feature_set = getattr(executor, "feature_set", None) if executor is not None else None
+    if feature_set is not None:
+        lock = getattr(feature_set, "lock", None)
+        if lock is not None:
+            with lock:
+                for name in _TARGET_MEMBER_FEATURE_NAMES:
+                    feature_set.feature_dict.pop(name, None)
+                    feature_set.box_dict.pop(name, None)
+        else:
+            for name in _TARGET_MEMBER_FEATURE_NAMES:
+                feature_set.feature_dict.pop(name, None)
+                feature_set.box_dict.pop(name, None)
+
+    try:
+        from ok.util.config import Config
+        from ok.util.file import get_relative_path
+
+        config_folder = get_relative_path(Config.config_folder)
+        for name in _TARGET_MEMBER_FEATURE_NAMES:
+            feature_path = os.path.join(config_folder, f"{name}.png")
+            if os.path.exists(feature_path):
+                os.remove(feature_path)
+    except Exception:
+        pass
+
+
+def _has_valid_target_member_feature(task: TriggerTask, feature_name: str) -> bool:
+    """判断当前局目标主战员头像特征是否已刷新且有效。"""
+    if "刷存档主战员" in getattr(task, "default_config", {}) and hasattr(task, "node_status"):
+        if not task.node_status.get("save_target_member", False):
+            return False
+    return bool(task.feature_exists(feature_name))
+
+
 def _prioritize_target_member_click(task: TriggerTask, click_positions, search_region):
     """匹配目标成员头像，并将距离最近的候选点击位置移到最前。"""
     if not click_positions:
         task.log_info("刷存档主战员匹配失败：没有可绑定的候选点击位置")
         return click_positions
-    if not task.feature_exists("target_member_large"):
+    if not _has_valid_target_member_feature(task, "target_member_large"):
         task.log_info(
-            "刷存档主战员匹配跳过：尚未保存target_member_large头像特征，"
+            "刷存档主战员匹配跳过：尚未保存当前局target_member_large头像特征，"
             "保持原主战员点击顺序"
         )
         return click_positions
     target_member = task.find_one(
         feature_name="target_member_large",
         box=task.box_of_screen(*search_region),
-        threshold=0.35,
+        threshold=0.50,
     )
     if not target_member:
         task.log_info(
             "刷存档主战员头像匹配失败："
-            f"在区域{search_region}内未找到target_member_large（阈值=0.35），"
+            f"在区域{search_region}内未找到target_member_large（阈值=0.50），"
             "保持原主战员点击顺序"
         )
         return click_positions
@@ -2288,14 +2365,44 @@ def _equipment_priority(task: TriggerTask, slot):
     return list(priority) if isinstance(priority, (list, tuple)) else []
 
 
+_EQUIPMENT_NAME_SYNONYM_GROUPS = (
+    ("混沌之识", "混沌指控"),
+    ("乱世之触", "混沌触手"),
+    ("翠绿之昼", "深绿白昼"),
+    ("翠绿之夜", "深绿黑夜"),
+    ("翠绿的枷锁", "深绿桎梏"),
+)
+
+
+def _equipment_name_variants(name):
+    """展开已知简繁同义装备名，使装备优先级匹配同时兼容简/繁客户端。"""
+    normalized = _normalize_text(str(name or "")).strip()
+    if not normalized:
+        return []
+    variants = [normalized]
+    for group in _EQUIPMENT_NAME_SYNONYM_GROUPS:
+        for alias in group:
+            if alias in normalized:
+                for other in group:
+                    if other != alias:
+                        variants.append(normalized.replace(alias, other))
+    return variants
+
+
 def _match_equipment_name(ocr_name, priority):
-    """用双向包含匹配装备名，返回配置中的标准名称及优先级下标。"""
-    if not ocr_name:
+    """用双向包含匹配装备名（兼容简繁同义装备名），返回配置中的标准名称及优先级下标。"""
+    ocr_variants = _equipment_name_variants(ocr_name)
+    if not ocr_variants:
         return None, None
     for index, config_name in enumerate(priority):
         if not config_name:
             continue
-        if ocr_name in config_name or config_name in ocr_name:
+        cfg_variants = _equipment_name_variants(config_name)
+        if any(
+            ov in cv or cv in ov
+            for ov in ocr_variants
+            for cv in cfg_variants
+        ):
             return config_name, index
     return None, None
 
@@ -2603,7 +2710,7 @@ def _extract_engraving_description(task: TriggerTask, description_region, icon_c
         and max(y1, min_y) <= (b.y + b.height / 2) / task.height <= y2
         and b.name.strip()
     ]
-    boxes.sort(key=lambda b: (round((b.y + b.height / 2) / task.height, 2), b.x))
+    boxes = _sort_ocr_boxes_reading_order(boxes)
     text = "".join(b.name.strip() for b in boxes)
     return text if text else _get_region_text(task, description_region)
 
@@ -2618,11 +2725,71 @@ def _count_matched_engravings(task: TriggerTask, equipment=None):
     return sum(1 for eng in engravings if isinstance(eng, dict) and bool(eng.get("type")))
 
 
+def _get_specified_equipment_targets(task: TriggerTask):
+    """读取“指定装备”配置关键字列表，留空返回空列表。"""
+    raw = str(_get_config_value(task, "指定装备", "") or "").strip()
+    if not raw:
+        return []
+    return [item.strip() for item in re.split(r"[,，\n]+", raw) if item.strip()]
+
+
+def _has_specified_equipment(task: TriggerTask, targets=None):
+    """判断目标主战员当前已装备中是否包含任意指定装备（兼容简繁同义名）。"""
+    if targets is None:
+        targets = _get_specified_equipment_targets(task)
+    if not targets:
+        return True
+    names = _equipment_state(task).get("names", ["", "", ""])
+    return any(
+        name and _match_equipment_name(name, targets)[0] is not None
+        for name in names
+    )
+
+
+def _check_graduation_before_final_boss(task: TriggerTask):
+    """检查“不毕业不换图”条件：3个位置装备均须为各自优先级第1位；开启刻印刷取时还要求3个槽位刻印均为刻印优先级第1位。"""
+    equipment = _equipment_state(task)
+    names = equipment.get("names", ["", "", ""])
+    for slot in range(3):
+        priority = _equipment_priority(task, slot)
+        top_equip = next((str(item).strip() for item in priority if str(item).strip()), "")
+        if not top_equip:
+            return False, f"未配置装备{slot + 1}号位优先级第1位"
+        current_name = str(names[slot] or "").strip()
+        if not current_name or _match_equipment_name(current_name, [top_equip])[0] is None:
+            return False, (
+                f"装备{slot + 1}号位未毕业（当前={current_name or '空'}，要求={top_equip}）"
+            )
+
+    if _is_engraving_farm_enabled(task):
+        engraving_priority = _engraving_priority(task)
+        if engraving_priority:
+            top_engraving = engraving_priority[0]
+            engravings = equipment.get("engravings", [])
+            for slot in range(3):
+                eng = engravings[slot] if slot < len(engravings) and isinstance(engravings[slot], dict) else {}
+                rank = eng.get("rank")
+                if rank is None and eng.get("text"):
+                    _, rank = _match_engraving_text(eng.get("text", ""), engraving_priority)
+                if rank != 0:
+                    current_eng_text = eng.get("text") or "无"
+                    return False, (
+                        f"装备{slot + 1}号位刻印未毕业（当前={current_eng_text}，要求第1位={top_engraving}）"
+                    )
+    return True, ""
+
+
 _ENGRAVING_EXEMPT_MYTHIC_NAMES = (
     "混沌之识",
     "混沌指控",
     "乱世之触",
     "混沌触手",
+    "翠绿之昼",
+    "深绿白昼",
+    "翠绿之夜",
+    "深绿黑夜",
+    "翠绿的枷锁",
+    "深绿桎梏",
 )
 
 
@@ -2800,12 +2967,12 @@ def _find_target_member_index(
     feature_name="target_member_small",
 ):
     """在指定区域匹配目标成员头像，并返回距离最近的等级文本索引。"""
-    if not lv_texts or not task.feature_exists(feature_name):
+    if not lv_texts or not _has_valid_target_member_feature(task, feature_name):
         return None
     target_member_box = task.find_one(
         feature_name=feature_name,
         box=task.box_of_screen(*region),
-        threshold=0.4,
+        threshold=0.55,
     )
     if not target_member_box:
         return None
@@ -3274,8 +3441,8 @@ def _scroll_to_target_member_for_card_removal(task: TriggerTask):
     """移除卡牌前滚动成员列表，直到目标成员出现或到达底部。"""
     feature_name = "target_member_in_select_card"
     page = "移除卡牌目标主战员查找"
-    if not task.feature_exists(feature_name):
-        task.log_info(f"{page}: 尚未保存{feature_name}特征，跳过查找")
+    if not _has_valid_target_member_feature(task, feature_name):
+        task.log_info(f"{page}: 尚未保存当前局{feature_name}特征，跳过查找")
         return
 
     search_region = (0.079, 0.092, 0.209, 0.675)
@@ -3297,7 +3464,7 @@ def _scroll_to_target_member_for_card_removal(task: TriggerTask):
         target_member = task.find_one(
             feature_name=feature_name,
             box=search_box,
-            threshold=0.5,
+            threshold=0.55,
         )
         if target_member:
             task.log_info(
@@ -3949,6 +4116,20 @@ def handle_route_selection(task: TriggerTask):
             _move_and_click(task, 0.959, 0.053)
             task.sleep(1.5)
             return True
+        if (
+            task.node_status.get('pass_final_boss_count', 0) == 0
+            and task.node_status.get('node_type') == "结算"
+        ):
+            specified_equips = _get_specified_equipment_targets(task)
+            if specified_equips and not _has_specified_equipment(task, specified_equips):
+                current_equips = _equipment_state(task).get("names", ["", "", ""])
+                task.log_info(
+                    f"第1层检查点（结算节点）完成后未获得指定装备 {specified_equips}"
+                    f"（当前装备={current_equips}），点击右上角菜单按钮执行重开"
+                )
+                _move_and_click(task, 0.959, 0.053)
+                task.sleep(1.5)
+                return True
         task.node_status['enter_new_node'] = True
 
     task.log_info("检测到路线选择页面，按优先级依次点击节点")
@@ -3984,22 +4165,33 @@ def handle_route_selection(task: TriggerTask):
     # 找不到任何普通节点类型特征时，当前路线节点即为boss。
     if not nodes:
         current_layer = task.node_status.get('pass_final_boss_count', 0) if hasattr(task, 'node_status') else 0
-        if current_layer >= 1 and _is_engraving_farm_enabled(task):
-            try:
-                min_engravings = int(_get_config_value(task, '最终战前已命中词条至少为多少', 0))
-            except (TypeError, ValueError):
-                min_engravings = 0
-            if min_engravings > 0:
-                matched_count = _count_matched_engravings(task)
-                if matched_count < min_engravings:
+        if current_layer >= 1:
+            if _get_config_value(task, '不毕业不换图', False) is True:
+                graduated, reason = _check_graduation_before_final_boss(task)
+                if not graduated:
                     task._force_delete_archive_no_engraving = True
                     task.log_info(
-                        f"第2层最终Boss前（最后一个休息点后）已命中刻印词条数={matched_count} < 要求{min_engravings}，"
-                        "退出并删档重来"
+                        f"第2层最终Boss前（最后一个休息点后）触发「不毕业不换图」：{reason}，退出并强制删档重来"
                     )
                     _move_and_click(task, 0.959, 0.053)
                     task.sleep(1.5)
                     return True
+            elif _is_engraving_farm_enabled(task):
+                try:
+                    min_engravings = int(_get_config_value(task, '最终战前已命中词条至少为多少', 0))
+                except (TypeError, ValueError):
+                    min_engravings = 0
+                if min_engravings > 0:
+                    matched_count = _count_matched_engravings(task)
+                    if matched_count < min_engravings:
+                        task._force_delete_archive_no_engraving = True
+                        task.log_info(
+                            f"第2层最终Boss前（最后一个休息点后）已命中刻印词条数={matched_count} < 要求{min_engravings}，"
+                            "退出并删档重来"
+                        )
+                        _move_and_click(task, 0.959, 0.053)
+                        task.sleep(1.5)
+                        return True
         task.log_info("检测到最终boss节点，点击进入")
         if hasattr(task, 'node_status'):
             task.node_status['reach_final_boss'] = True
@@ -4231,7 +4423,7 @@ def _wait_for_rest_confirm(task: TriggerTask):
 
 
 def handle_rest(task: TriggerTask):
-    """休息界面: 根据血量、信用点和冥想状态选择休息或冥想。"""
+    """休息界面: 优先训练开启时只执行训练；否则根据血量、信用点和冥想状态选择休息或冥想。"""
     special_flash = task.find_one(
         feature_name=["special_flash_luosi", "special_flash_luosi2", "special_flash_luosi3"],
         box=task.box_of_screen(0.219, 0.208, 0.786, 0.814),
@@ -4251,13 +4443,45 @@ def handle_rest(task: TriggerTask):
         hasattr(task, 'node_status')
         and task.node_status.get('flash_or_rest', False)
     )
-    can_rest = bool(rest_feature and "免费" in free_text and flash_or_rest)
-
     meditation_region = (0.671, 0.433, 0.945, 0.801)
     meditate_feature = task.find_one(
         feature_name="meditate",
         box=task.box_of_screen(*meditation_region),
     )
+    shop_box = find_box_at_point(task, 0.360, 0.138)
+    is_rest_page = bool(
+        rest_feature
+        or meditate_feature
+        or (shop_box and "德朗商店" in shop_box.name)
+    )
+
+    if _get_config_value(task, "优先训练", False) is True:
+        if flash_or_rest and is_rest_page:
+            train_region = (0.70, 0.16, 0.97, 0.46)
+            train_box = next(
+                (
+                    text_box for text_box in task.all_texts
+                    if train_region[0] <= (text_box.x + text_box.width / 2) / task.width <= train_region[2]
+                    and train_region[1] <= (text_box.y + text_box.height / 2) / task.height <= train_region[3]
+                    and "训练" in text_box.name
+                ),
+                None,
+            )
+            if train_box:
+                task.log_info("优先训练已开启，检测到训练按钮，点击训练")
+                task.click_box(train_box)
+                if not _wait_for_rest_confirm(task):
+                    return True
+                task.node_status['flash_or_rest'] = False
+                return True
+        if shop_box and "德朗商店" in shop_box.name and hasattr(task, 'node_status') and task.node_status.get('shop', False):
+            task.log_info("检测到德朗商店，且 node_status['shop']=True，进入商店")
+            task.click_box(shop_box)
+            task.sleep(2)
+            return True
+        return False
+
+    can_rest = bool(rest_feature and "免费" in free_text and flash_or_rest)
     meditation_cost_boxes = [
         text_box for text_box in task.all_texts
         if re.fullmatch(r"\d+", text_box.name.strip())
@@ -4872,6 +5096,7 @@ def reset_all_status(task: TriggerTask):
     if getattr(task, 'node_status', None) is not None:
         task.node_status = _initial_node_status()
     task.member_status = _initial_member_status()
+    _clear_target_member_features(task)
     _reset_meditation_state(task)
     task._pending_removed_card_count = 0
     task._season_observe_clicked = False
@@ -4883,8 +5108,6 @@ def reset_all_status(task: TriggerTask):
     task._engraving_scroll_equip_name = ""
     task._shop_inspected_items = set()
     task._shop_page_sig = None
-    task._in_data_collected_page = False
-    task._force_delete_archive_no_engraving = False
     task._in_data_collected_page = False
     task._force_delete_archive_no_engraving = False
 
@@ -4912,8 +5135,6 @@ def reset_mission_status(task: TriggerTask):
     task._engraving_scroll_equip_name = ""
     task._shop_inspected_items = set()
     task._shop_page_sig = None
-    task._in_data_collected_page = False
-    task._force_delete_archive_no_engraving = False
 
 
 def reset_layer_status(task: TriggerTask):
