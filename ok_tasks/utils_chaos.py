@@ -2,7 +2,7 @@ from ok import TriggerTask
 
 from utils import (
     _move_and_click, _simplify_texts, _get_config_value, _get_card_list, _get_route_priority, _get_game_text, _get_region_text, _get_current_hp_percent, _finish_only_first_layer,
-    find_box_at_point, find_text, recognize_cards, find_target_card,
+    find_box_at_point, find_text, recognize_cards, find_target_card, _match_target_cards,
     _card_has_type_below, select_card,
     log_credit, log_node_status, handle_battle_crash, handle_close_page, handle_refine_equipment_credit,
     handle_center_confirm, handle_settlement, handle_skip,
@@ -251,17 +251,17 @@ def handle_memory_card_select(task: TriggerTask):
         cards = recognize_cards(
             task, region=(0.065, 0.176, 0.931, 0.432), page="记忆卡牌选择页面"
         )
-        target_boxes, target_click_positions = find_target_card(task)
-        if target_boxes:
-            task.log_info("记忆卡牌选择页面：检测到target卡牌，优先选择")
-            if hasattr(task, "node_status") and isinstance(task.node_status, dict):
-                task.node_status["memory_escape_pending"] = False
-            task._memory_escape_tried_esc = False
-            _move_and_click(task, *target_click_positions[0])
-            task.sleep(1)
-            return True
+        target_matches = _match_target_cards(task, cards)
 
         if not specified_memory:
+            if target_matches:
+                task.log_info("记忆卡牌选择页面：指定记忆卡牌为空，使用target卡牌兜底选择")
+                if hasattr(task, "node_status") and isinstance(task.node_status, dict):
+                    task.node_status["memory_escape_pending"] = False
+                task._memory_escape_tried_esc = False
+                _move_and_click(task, *target_matches[0][0])
+                task.sleep(1)
+                return True
             if cards:
                 card = random.choice(cards)
                 task.log_info(f"指定记忆卡牌为空，随机选择记忆卡牌「{card['name']}」")
@@ -284,6 +284,17 @@ def handle_memory_card_select(task: TriggerTask):
             return True
 
         if specified_memory:
+            for click_position, matched_card in target_matches:
+                if matched_card and is_subsequence(
+                    specified_memory, matched_card["name"] + "：:" + matched_card["description"]
+                ):
+                    task.log_info(f"记忆卡牌选择页面：target卡牌命中指定记忆卡牌「{matched_card['name']}」")
+                    if hasattr(task, "node_status") and isinstance(task.node_status, dict):
+                        task.node_status["memory_escape_pending"] = False
+                    task._memory_escape_tried_esc = False
+                    _move_and_click(task, *click_position)
+                    task.sleep(1)
+                    return True
             for card in cards:
                 if is_subsequence(specified_memory, card["name"] + "：:" + card["description"]):
                     task.log_info(f"记忆卡牌选择页面：命中指定记忆卡牌「{card['name']}」")

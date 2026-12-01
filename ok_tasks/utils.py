@@ -291,6 +291,55 @@ def find_target_card(task: TriggerTask):
     return target_boxes, click_positions
 
 
+def _match_target_cards(task: TriggerTask, cards):
+    """将 find_target_card 识别到的位置与 recognize_cards 结果逐一对齐，返回 [(click_pos, card_or_None), ...]。"""
+    target_boxes, click_positions = find_target_card(task)
+    if not target_boxes:
+        return []
+    matched = []
+    for pos in click_positions:
+        nearest = None
+        if cards:
+            candidates = [
+                card for card in cards
+                if abs(card["x"] - pos[0]) <= 0.15 and abs(card["y"] - pos[1]) <= 0.25
+            ]
+            if candidates:
+                nearest = min(
+                    candidates,
+                    key=lambda c: (c["x"] - pos[0]) ** 2 + (c["y"] - pos[1]) ** 2,
+                )
+        matched.append((pos, nearest))
+    return matched
+
+
+def _find_confirm_box(task: TriggerTask):
+    """查找通用底部确认按钮 box。"""
+    confirm_region = (0.267, 0.867, 0.991, 0.979)
+    return next(
+        (
+            text_box
+            for text_box in task.all_texts
+            if _clean_match(text_box.name, "确认")
+            and confirm_region[0]
+            <= (text_box.x + text_box.width / 2) / task.width
+            <= confirm_region[2]
+            and confirm_region[1]
+            <= (text_box.y + text_box.height / 2) / task.height
+            <= confirm_region[3]
+        ),
+        None,
+    )
+
+
+def _find_active_confirm_box(task: TriggerTask):
+    """查找已激活（非灰色）的通用底部确认按钮，用于防止重复点击卡牌导致取消选中。"""
+    box = _find_confirm_box(task)
+    if box and is_button_active(task, box):
+        return box
+    return None
+
+
 def _recognize_cards_by_features(
     task: TriggerTask,
     region,
@@ -1798,6 +1847,12 @@ def handle_stuck_log(task: TriggerTask):
 
     from utils_sortie import handle_secret_enemy
     handle_secret_enemy(task)
+    active_confirm = _find_active_confirm_box(task)
+    if active_confirm:
+        task.log_info("画面卡住兜底: 检测到确认按钮已激活，优先点击确认避免反选取消已选卡牌")
+        task.click_box(active_confirm)
+        task.sleep(1)
+        return True
     cards = recognize_cards(task, page="画面卡住兜底")
     if cards:
         chosen_card = random.choice(cards)
@@ -2211,18 +2266,16 @@ def handle_card_reward(task: TriggerTask):
         return False
 
     task.log_info("检测到卡牌奖励页面")
+    active_confirm = _find_active_confirm_box(task)
+    if active_confirm:
+        task.log_info("卡牌奖励页面：检测到确认按钮已激活（卡牌已选中），直接点击确认避免重复点击取消选中")
+        task.click_box(active_confirm)
+        task.sleep(1)
+        return True
+
     cards = recognize_cards(task, page="卡牌奖励页面")
     if not cards:
         task.log_info("卡牌奖励页面未识别到卡牌，等待下一轮处理")
-        return True
-
-    target_boxes, target_click_positions = find_target_card(task)
-    if target_boxes:
-        click_position = target_click_positions[0]
-        task.log_info(
-            f"卡牌奖励页面: 检测到target卡牌，点击位置{click_position}"
-        )
-        _move_and_click(task, *click_position)
         return True
 
     priority = _get_card_reward_priority(task)
@@ -2250,6 +2303,30 @@ def handle_card_reward(task: TriggerTask):
             f"刷初始卡牌未找到「{initial_card_name}」，点击ESC重新开始"
         )
         _move_and_click(task, 0.960, 0.053)
+        task.sleep(1)
+        return True
+
+    target_matches = _match_target_cards(task, cards)
+    configured_priorities = [p for p in priority if p]
+    if configured_priorities:
+        for click_position, matched_card in target_matches:
+            if matched_card and any(
+                pri_name in matched_card["name"]
+                and _edit_distance(pri_name, matched_card["name"], max_dist=1)
+                for pri_name in configured_priorities
+            ):
+                task.log_info(
+                    f"卡牌奖励页面: target卡牌「{matched_card['name']}」命中卡牌奖励优先级，优先点击位置{click_position}"
+                )
+                _move_and_click(task, *click_position)
+                task.sleep(1)
+                return True
+    elif target_matches:
+        click_position = target_matches[0][0]
+        task.log_info(
+            f"卡牌奖励页面: 卡牌奖励优先级为空，使用target卡牌兜底点击位置{click_position}"
+        )
+        _move_and_click(task, *click_position)
         task.sleep(1)
         return True
 
@@ -3544,18 +3621,35 @@ def handle_copy_card_choice(task: TriggerTask):
         return False
 
     task.log_info("检测到复制卡牌选择页面")
-    target_boxes, target_click_positions = find_target_card(task)
-    if target_boxes:
-        click_position = target_click_positions[0]
-        task.log_info(
-            f"复制卡牌选择: 检测到target卡牌，点击位置{click_position}"
-        )
-        _move_and_click(task, *click_position)
+    active_confirm = _find_active_confirm_box(task)
+    if active_confirm:
+        task.log_info("复制卡牌选择: 检测到确认按钮已激活（卡牌已选中），直接点击确认避免重复点击取消选中")
+        task.click_box(active_confirm)
+        task.sleep(1)
         return True
 
     cards = recognize_cards(task, page="复制卡牌选择页面")
+    priority = [p for p in (_get_config_value(task, '复制卡牌列表', []) or []) if p]
 
-    priority = _get_config_value(task, '复制卡牌列表', [])
+    target_matches = _match_target_cards(task, cards)
+    if priority:
+        for click_position, matched_card in target_matches:
+            if matched_card and any(pri_name in matched_card["name"] for pri_name in priority):
+                task.log_info(
+                    f"复制卡牌选择: target卡牌「{matched_card['name']}」命中复制卡牌列表，优先点击位置{click_position}"
+                )
+                _move_and_click(task, *click_position)
+                task.sleep(0.5)
+                return True
+    elif target_matches:
+        click_position = target_matches[0][0]
+        task.log_info(
+            f"复制卡牌选择: 复制卡牌列表为空，使用target卡牌兜底点击位置{click_position}"
+        )
+        _move_and_click(task, *click_position)
+        task.sleep(0.5)
+        return True
+
     for pri_name in priority:
         for card in cards:
             if card["name"] and pri_name in card["name"]:
@@ -3649,21 +3743,7 @@ def handle_continue(task: TriggerTask):
 
 def handle_confirm(task: TriggerTask):
     """通用"确认"按钮。"""
-    confirm_region = (0.267, 0.867, 0.991, 0.979)
-    box = next(
-        (
-            text_box
-            for text_box in task.all_texts
-            if _clean_match(text_box.name, "确认")
-            and confirm_region[0]
-            <= (text_box.x + text_box.width / 2) / task.width
-            <= confirm_region[2]
-            and confirm_region[1]
-            <= (text_box.y + text_box.height / 2) / task.height
-            <= confirm_region[3]
-        ),
-        None,
-    )
+    box = _find_confirm_box(task)
     if box:
         if is_button_active(task, box):
             task.log_info("检测到确认操作，点击确认")
@@ -4933,10 +5013,10 @@ def handle_view_original(task: TriggerTask):
                 f"{'待冥想' if meditation_completed else '无需冥想'}"
             )
 
-    if target_boxes:
+    if chosen_card is None and target_boxes:
         click_position = target_click_positions[0]
         task.log_info(
-            f"卡牌闪光事件: 检测到target卡牌，点击位置{click_position}"
+            f"卡牌闪光事件: 未命中闪光优先级，检测到target卡牌，点击位置{click_position}"
         )
         _move_and_click(task, *click_position)
         task.sleep(1.5)
