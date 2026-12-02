@@ -340,6 +340,18 @@ def _find_active_confirm_box(task: TriggerTask):
     return None
 
 
+def _commit_pending_copy_card(task: TriggerTask):
+    """在点击底部确认按钮时提交待确认的复制卡牌计数。"""
+    ns = getattr(task, "node_status", None)
+    if not isinstance(ns, dict):
+        return
+    pending = ns.pop("pending_copy_card", "")
+    if pending:
+        counts = ns.setdefault("copied_card_counts", {})
+        counts[pending] = counts.get(pending, 0) + 1
+        task.log_info(f"确认复制卡牌「{pending}」，本局累计复制次数={counts[pending]}")
+
+
 def _recognize_cards_by_features(
     task: TriggerTask,
     region,
@@ -3624,24 +3636,59 @@ def handle_copy_card_choice(task: TriggerTask):
     active_confirm = _find_active_confirm_box(task)
     if active_confirm:
         task.log_info("复制卡牌选择: 检测到确认按钮已激活（卡牌已选中），直接点击确认避免重复点击取消选中")
+        _commit_pending_copy_card(task)
         task.click_box(active_confirm)
         task.sleep(1)
         return True
 
     cards = recognize_cards(task, page="复制卡牌选择页面")
-    priority = [p for p in (_get_config_value(task, '复制卡牌列表', []) or []) if p]
+    priority = [
+        str(p).strip()
+        for p in (_get_config_value(task, '复制卡牌列表', []) or [])
+        if str(p).strip()
+    ]
+
+    ns = getattr(task, "node_status", None)
+    if isinstance(ns, dict):
+        ns["pending_copy_card"] = ""
+
+    # 仅填1张时所有复制事件均允许复制该卡；填2张及以上时按填写次数作为配额限制（不限先后顺序）
+    use_quota = len(priority) >= 2
+    quota = {}
+    copied_counts = ns.get("copied_card_counts", {}) if isinstance(ns, dict) else {}
+    if use_quota:
+        for name in priority:
+            quota[name] = quota.get(name, 0) + 1
+        remaining_entries = []
+        for name in priority:
+            if name not in remaining_entries and copied_counts.get(name, 0) < quota[name]:
+                remaining_entries.append(name)
+    else:
+        remaining_entries = list(priority)
+
+    if use_quota and not remaining_entries:
+        task.log_info(f"复制卡牌选择: 本局复制配额已全部完成({copied_counts})，跳过本次复制")
+        return False
 
     target_matches = _match_target_cards(task, cards)
-    if priority:
+    if remaining_entries:
         for click_position, matched_card in target_matches:
-            if matched_card and any(pri_name in matched_card["name"] for pri_name in priority):
+            if not matched_card:
+                continue
+            matched_pri = next(
+                (pri_name for pri_name in remaining_entries if pri_name in matched_card["name"]),
+                None,
+            )
+            if matched_pri:
                 task.log_info(
-                    f"复制卡牌选择: target卡牌「{matched_card['name']}」命中复制卡牌列表，优先点击位置{click_position}"
+                    f"复制卡牌选择: target卡牌「{matched_card['name']}」命中复制卡牌列表「{matched_pri}」，优先点击位置{click_position}"
                 )
+                if isinstance(ns, dict):
+                    ns["pending_copy_card"] = matched_pri
                 _move_and_click(task, *click_position)
                 task.sleep(0.5)
                 return True
-    elif target_matches:
+    elif not priority and target_matches:
         click_position = target_matches[0][0]
         task.log_info(
             f"复制卡牌选择: 复制卡牌列表为空，使用target卡牌兜底点击位置{click_position}"
@@ -3650,15 +3697,24 @@ def handle_copy_card_choice(task: TriggerTask):
         task.sleep(0.5)
         return True
 
-    for pri_name in priority:
+    for pri_name in remaining_entries:
         for card in cards:
             if card["name"] and pri_name in card["name"]:
-                task.log_info(f"复制卡牌选择: 按优先级选择「{card['name']}」(匹配「{pri_name}」)")
+                quota_info = (
+                    f"，已复制={copied_counts.get(pri_name, 0)}/{quota[pri_name]}"
+                    if use_quota
+                    else ""
+                )
+                task.log_info(
+                    f"复制卡牌选择: 按优先级选择「{card['name']}」(匹配「{pri_name}」{quota_info})"
+                )
+                if isinstance(ns, dict):
+                    ns["pending_copy_card"] = pri_name
                 _move_and_click(task, card["x"], card["y"])
                 task.sleep(0.5)
                 return True
 
-    task.log_info("复制卡牌选择: 未命中任何优先级，return False")
+    task.log_info("复制卡牌选择: 未命中任何剩余可复制优先级，return False")
     return False
 
 
@@ -3747,6 +3803,7 @@ def handle_confirm(task: TriggerTask):
     if box:
         if is_button_active(task, box):
             task.log_info("检测到确认操作，点击确认")
+            _commit_pending_copy_card(task)
             task.click_box(box)
             task.sleep(1)
             return True
@@ -5112,7 +5169,8 @@ def _initial_node_status():
             "save_target_member": False, "target_mask_card_position": -1,
             "get_specific_flash": False, "removed_card_count": 0,
             "neutral_card_count": 0, "memory_escape_pending": False,
-            "memory_process_done": False}
+            "memory_process_done": False,
+            "copied_card_counts": {}, "pending_copy_card": ""}
 
 
 def _initial_member_status():
