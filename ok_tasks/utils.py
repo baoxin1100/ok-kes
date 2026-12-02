@@ -4254,9 +4254,10 @@ def handle_route_selection(task: TriggerTask):
             task.sleep(1.5)
             return True
         if (
-            task.node_status.get('pass_final_boss_count', 0) == 0
+            not task.node_status.get('first_checkpoint_checked', False)
             and task.node_status.get('node_type') == "结算"
         ):
+            task.node_status['first_checkpoint_checked'] = True
             specified_equips = _get_specified_equipment_targets(task)
             if specified_equips and not _has_specified_equipment(task, specified_equips):
                 current_equips = _equipment_state(task).get("names", ["", "", ""])
@@ -4289,15 +4290,27 @@ def handle_route_selection(task: TriggerTask):
         "event": "事件",
         "settlement": "结算",
     }
-    nodes = []
-    for feature_name, node_type in node_feature_types.items():
-        for feature_box in task.find_feature(feature_name=feature_name, box=route_box):
-            nodes.append({
-                "feature_name": feature_name,
-                "node_type": node_type,
-                "box": feature_box,
-                "special_features": [],
-            })
+    def _scan_route_nodes():
+        scanned = []
+        for feature_name, node_type in node_feature_types.items():
+            for feature_box in task.find_feature(feature_name=feature_name, box=route_box):
+                scanned.append({
+                    "feature_name": feature_name,
+                    "node_type": node_type,
+                    "box": feature_box,
+                    "special_features": [],
+                })
+        return scanned
+
+    nodes = _scan_route_nodes()
+    if not nodes:
+        # 路线页面刚切入或动画未稳定时偶发漏检普通节点，等待 0.5 秒复检一次避免误判为 Boss
+        task.sleep(0.5)
+        nodes = _scan_route_nodes()
+
+    if nodes and hasattr(task, 'node_status') and task.node_status.get('reach_final_boss', False):
+        task.node_status['reach_final_boss'] = False
+        task.log_info("检测到普通路线节点，清除残留的 reach_final_boss=True 标记")
 
     # 找不到任何普通节点类型特征时，当前路线节点即为boss。
     if not nodes:
@@ -5169,7 +5182,7 @@ def _initial_node_status():
             "save_target_member": False, "target_mask_card_position": -1,
             "get_specific_flash": False, "removed_card_count": 0,
             "neutral_card_count": 0, "memory_escape_pending": False,
-            "memory_process_done": False,
+            "memory_process_done": False, "first_checkpoint_checked": False,
             "copied_card_counts": {}, "pending_copy_card": ""}
 
 
@@ -5287,7 +5300,9 @@ def reset_layer_status(task: TriggerTask):
                 'get_specific_flash': ns.get('get_specific_flash', False),
                 'removed_card_count': ns.get('removed_card_count', 0),
                 'neutral_card_count': ns.get('neutral_card_count', 0),
-                'memory_escape_pending': ns.get('memory_escape_pending', False)}
+                'memory_escape_pending': ns.get('memory_escape_pending', False),
+                'first_checkpoint_checked': ns.get('first_checkpoint_checked', False),
+                'copied_card_counts': dict(ns.get('copied_card_counts', {}) or {})}
         task.node_status = _initial_node_status()
         task.node_status['pass_final_boss_count'] = keep['pass_final_boss_count']
         task.node_status['total_rounds'] = keep['total_rounds']
@@ -5298,6 +5313,8 @@ def reset_layer_status(task: TriggerTask):
         task.node_status['removed_card_count'] = keep['removed_card_count']
         task.node_status['neutral_card_count'] = keep['neutral_card_count']
         task.node_status['memory_escape_pending'] = keep['memory_escape_pending']
+        task.node_status['first_checkpoint_checked'] = keep['first_checkpoint_checked']
+        task.node_status['copied_card_counts'] = keep['copied_card_counts']
 
 
 def handle_close_button(task: TriggerTask):
