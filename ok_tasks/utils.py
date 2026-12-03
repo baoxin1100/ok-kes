@@ -4358,8 +4358,9 @@ def handle_route_selection(task: TriggerTask):
         ):
             task.node_status['first_checkpoint_checked'] = True
             if task.node_status.get('octopus_weapon_missed', False):
+                task._force_delete_archive_no_engraving = True
                 task.log_info(
-                    "第1层检查点（结算节点）已完成且本局刷出的章鱼武器未命中「指定章鱼武器」，点击右上角菜单按钮执行重开"
+                    "第1层检查点（结算节点）已完成且本局刷出的章鱼武器未命中「指定章鱼武器」，点击右上角菜单按钮执行强制删档重来"
                 )
                 _move_and_click(task, 0.959, 0.053)
                 task.sleep(1.5)
@@ -4368,8 +4369,9 @@ def handle_route_selection(task: TriggerTask):
             task.node_status.get('first_checkpoint_checked', False)
             and task.node_status.get('octopus_weapon_missed', False)
         ):
+            task._force_delete_archive_no_engraving = True
             task.log_info(
-                "已过第1层检查点且刷出的章鱼武器未命中「指定章鱼武器」，点击右上角菜单按钮直接退出重来"
+                "已过第1层检查点且刷出的章鱼武器未命中「指定章鱼武器」，点击右上角菜单按钮直接退出并强制删档重来"
             )
             _move_and_click(task, 0.959, 0.053)
             task.sleep(1.5)
@@ -4448,6 +4450,22 @@ def handle_route_selection(task: TriggerTask):
                         _move_and_click(task, 0.959, 0.053)
                         task.sleep(1.5)
                         return True
+            octopus_targets = _get_specified_octopus_weapons(task)
+            if octopus_targets:
+                current_equips = _equipment_state(task).get("names", ["", "", ""])
+                has_target_octopus = any(
+                    name and _match_equipment_name(name, octopus_targets)[0] is not None
+                    for name in current_equips
+                )
+                if not has_target_octopus:
+                    task._force_delete_archive_no_engraving = True
+                    task.log_info(
+                        f"第2层最终Boss前（最后一个休息点后）未获得指定章鱼武器 {octopus_targets}"
+                        f"（当前装备={current_equips}），退出并强制删档重来"
+                    )
+                    _move_and_click(task, 0.959, 0.053)
+                    task.sleep(1.5)
+                    return True
         task.log_info("检测到最终boss节点，点击进入")
         if hasattr(task, 'node_status'):
             task.node_status['reach_final_boss'] = True
