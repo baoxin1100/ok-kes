@@ -9,6 +9,12 @@ import os
 import numpy as np
 from opencc import OpenCC
 
+try:
+    from ui_patch import apply_label_tooltip_patch as _apply_label_tooltip_patch
+    _apply_label_tooltip_patch()
+except Exception:
+    pass
+
 _jp2t = OpenCC('jp2t')  # 日文新字体转繁体
 _t2s = OpenCC('t2s')  # 繁体转简体
 
