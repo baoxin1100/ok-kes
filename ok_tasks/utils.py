@@ -4362,7 +4362,8 @@ def handle_route_selection(task: TriggerTask):
     # 是路线选择页面，标记进入新节点
     if hasattr(task, 'node_status'):
         if task.node_status.get('memory_escape_pending', False):
-            task.log_info("路线选择页面：因未刷到指定记忆卡牌，点击右上角菜单按钮执行退出重来")
+            task._force_delete_archive_no_engraving = True
+            task.log_info("路线选择页面：因未刷到指定记忆卡牌，点击右上角菜单按钮执行退出并强制删档重来")
             _move_and_click(task, 0.959, 0.053)
             task.sleep(1.5)
             return True

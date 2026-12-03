@@ -341,26 +341,25 @@ def handle_memory_card_select(task: TriggerTask):
     else:
         if hasattr(task, "node_status") and isinstance(task.node_status, dict):
             task.node_status["memory_escape_pending"] = True
-        if not getattr(task, "_memory_escape_tried_esc", False):
-            task._memory_escape_tried_esc = True
-            task.log_info(
-                "记忆卡牌选择页面：三列刷新次数已全部用完且未命中目标记忆卡牌，点击右上角ESC尝试退出本局重来"
-            )
-            _move_and_click(task, 0.959, 0.053)
-            task.sleep(1.5)
-            return True
+        task._force_delete_archive_no_engraving = True
+        _save_chaos_run_state(task)
         if cards:
             card = random.choice(cards)
             task.log_info(
-                f"记忆卡牌选择页面：弹窗内无法直接呼出菜单，先选择「{card['name']}」关闭弹窗，随后立即执行退出本局重来"
+                f"记忆卡牌选择页面：三列刷新次数已全部用完且未命中目标记忆卡牌，随机选择「{card['name']}」进入卡牌奖励界面后立即退出并强制删档"
             )
             _move_and_click(task, card["x"], card["y"])
-            task.sleep(1)
+        else:
+            task.log_info(
+                "记忆卡牌选择页面：三列刷新次数已全部用完且未识别到卡面，点击中间位置进入卡牌奖励界面后立即退出并强制删档"
+            )
+            _move_and_click(task, 0.500, 0.300)
+        task.sleep(1)
     return True
 
 
 def handle_pending_memory_escape(task: TriggerTask):
-    """当记忆卡牌5次刷新均未刷到指定记忆卡牌时，关闭选卡分配弹窗后立即点击右上角菜单执行逃脱重来。"""
+    """当记忆卡牌5次刷新均未刷到指定记忆卡牌时，随机选卡进入卡牌奖励界面后立即点击右上角菜单执行逃脱并强制删档重来。"""
     node_status = getattr(task, "node_status", None)
     if not isinstance(node_status, dict):
         return False
@@ -370,11 +369,12 @@ def handle_pending_memory_escape(task: TriggerTask):
         node_status["memory_escape_pending"] = False
         return False
 
-    # 确认已回到顶部状态栏可见的常规界面（生命值可读或位于路线选择/事件对话页面）
+    # 确认已回到顶部状态栏可见的界面（如卡牌奖励界面、路线选择或事件页面）
     if _get_current_hp_percent(task) is False:
         return False
 
-    task.log_info("未刷到指定记忆卡牌，触发退出战斗重来：点击右上角菜单按钮")
+    task._force_delete_archive_no_engraving = True
+    task.log_info("未刷到指定记忆卡牌，触发退出并强制删档重来：点击右上角菜单按钮")
     _move_and_click(task, 0.959, 0.053)
     task.sleep(1.5)
     return True
@@ -1811,6 +1811,8 @@ PAGE_HANDLERS = [
     handle_archive_target_member, #信息统计页面，记录刷存档目标主战员
     handle_chaos_mask_engraving, #面具卡牌刻印获取页面
     handle_equipment, #装备选择
+    handle_escape, #逃脱确认（需优先于待逃脱触发，避免菜单已打开时重复点右上角）
+    handle_pending_memory_escape, #未刷到指定记忆卡牌时在卡牌奖励等界面立即退出并强制删档
     handle_card_assign,
     handle_memory_process, #记忆加工三选一页面，优先于通用确认按钮
     handle_confirm, #确认按钮
@@ -1873,8 +1875,6 @@ PAGE_HANDLERS = [
     handle_memory_elimination,
     handle_chaos_craft,
     handle_conquer_difficulty,
-    handle_escape,
-    handle_pending_memory_escape,
     handle_skip,
     handle_event_task,
     handle_held_cards_page,
