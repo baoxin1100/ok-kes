@@ -72,7 +72,6 @@ class ChaosMode(TriggerTask):
         self.default_config['优先训练'] = False
         self.default_config['首层刷特定闪光'] = False
         self.default_config['刷空档'] = False
-        self.default_config['优先使用金币治疗'] = True
         self.default_config['治疗崩溃'] = True
         self.default_config['优先移除基础牌'] = True
         self.default_config['进入商店'] = False

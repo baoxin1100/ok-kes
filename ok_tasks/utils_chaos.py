@@ -38,6 +38,8 @@ from utils import (
     _equipment_quality_at,
     _save_chaos_run_state,
     _discard_restored_run_state_if_new_run,
+    _clear_trauma_run_state,
+    _normalize_text,
     reset_mission_status,
 )
 
@@ -448,6 +450,7 @@ def handle_season_chaos_initial_page(task: TriggerTask):
         return False
 
     task.log_info("检测到赛季卡厄思初始页面")
+    _clear_trauma_run_state(task)
     _discard_restored_run_state_if_new_run(task, "赛季卡厄思初始页面")
     value_text = _get_region_text(task, (0.684, 0.308, 0.982, 0.754))
     value_match = _match_storage_data_value(task, value_text)
@@ -527,6 +530,7 @@ def handle_zero_system_initial_page(task: TriggerTask):
         return False
 
     task.log_info("检测到零式系统初始页面")
+    _clear_trauma_run_state(task)
     _discard_restored_run_state_if_new_run(task, "零式系统初始页面")
     value_text = _get_region_text(task, (0.685, 0.317, 0.980, 0.825))
     value_match = _match_storage_data_value(task, value_text)
@@ -1014,6 +1018,7 @@ def handle_zero_system_home(task: TriggerTask):
     codex = find_box_at_point(task, 0.812, 0.469)
     if title and _get_game_text(task, '零式系统') in title.name and codex and codex.name == "法典":
         task.log_info("检测到零式系统首页，点击法典")
+        _clear_trauma_run_state(task)
         _discard_restored_run_state_if_new_run(task, "零式系统首页")
         task.click_box(codex)
         task.sleep(2)
@@ -1454,6 +1459,8 @@ def handle_data_collected(task: TriggerTask):
                 task.log_info(
                     f"刻印词条未达标重开，无论TB多少直接强制删除存档({feature_name})"
                 )
+                node_status['force_delete_storage_data'] = True
+                node_status['target_archive_deleted'] = True
                 task.click_box(feature)
                 node_status['storage_delete_clicked'] = time.time()
                 return True
@@ -1472,6 +1479,17 @@ def handle_data_collected(task: TriggerTask):
                 f"{feature_name}对应存档价值{archive_value}TB不高于阈值"
                 f"{retain_threshold}TB，点击垃圾桶"
             )
+            target_name = _normalize_text(
+                str(_get_config_value(task, "刷存档主战员", "") or "").strip()
+            )
+            if target_name and any(
+                target_name in _normalize_text(b.name)
+                and abs((b.x + b.width / 2) / task.width - feature_center_x) <= 0.20
+                and abs((b.y + b.height / 2) / task.height - feature_center_y) <= 0.25
+                for b in getattr(task, "all_texts", []) or []
+                if b.name.strip()
+            ):
+                node_status['target_archive_deleted'] = True
             task.click_box(feature)
             node_status['storage_delete_clicked'] = time.time()
             return True
@@ -1526,26 +1544,85 @@ def handle_mental_breakdown(task: TriggerTask):
 
 
 def handle_trauma_center(task: TriggerTask):
-    """创伤中心: 优先使用旅行券治疗；若配置"优先使用金币治疗"为True，则始终使用金币治疗。"""
+    """创伤中心: 仅对完整刷完的优质档且为刷存档主战员使用旅行券咨询，其余废档与队友一律消除记忆省券。"""
     box = find_box_at_point(task, 0.125, 0.049)
     if not (box and _get_game_text(task, '创伤中心') in box.name):
         return False
-    task.log_info("检测到创伤中心，采取策略，优先使用旅行券")
+    task.log_info("检测到创伤中心")
     if find_text(task, _get_game_text(task, '没有恢复中的战员')):
         _move_and_click(task, 0.044, 0.046)
         return True
+
     _move_and_click(task, 0.420, 0.339)
     task.sleep(0.5)
-    travel_ticket = task.ocr(0.933, 0.904, 0.971, 0.943)
-    if travel_ticket:
-        has_ticket = int(travel_ticket[0].name[0]) > 0
-        prefer_gold = _get_config_value(task, '优先使用金币治疗', False)
-        if prefer_gold:
-            task.log_info("优先使用金币治疗配置为True，点击金币治疗")
-            _move_and_click(task, 0.702, 0.924)
+    task.next_frame()
+    task.all_texts = _simplify_texts(task.ocr())
+
+    member_name = _get_region_text(task, (0.27, 0.41, 0.50, 0.48)).strip()
+    target_name = str(_get_config_value(task, "刷存档主战员", "") or "").strip()
+    norm_member = _normalize_text(member_name)
+    norm_target = _normalize_text(target_name)
+    name_recognized = bool(re.search(r"[\u4e00-\u9fffa-zA-Z]", norm_member))
+    is_target_member = bool(
+        norm_target and norm_member
+        and (norm_target in norm_member or norm_member in norm_target)
+    )
+
+    ticket_text = _get_region_text(task, (0.933, 0.904, 0.971, 0.943))
+    ticket_match = re.search(r"(\d+)\s*/", ticket_text) or re.search(r"(\d+)", ticket_text)
+    ticket_count = int(ticket_match.group(1)) if ticket_match else 0
+    has_ticket = ticket_count > 0
+
+    ns = getattr(task, "node_status", {}) or {}
+    expedition_succeeded = ns.get("expedition_succeeded")
+    is_escaped = bool(ns.get("is_escaped", False))
+    force_delete_storage_data = bool(ns.get("force_delete_storage_data", False))
+    target_archive_deleted = bool(ns.get("target_archive_deleted", False))
+    is_quality_run = (
+        expedition_succeeded is True
+        and not is_escaped
+        and not force_delete_storage_data
+        and not target_archive_deleted
+    )
+
+    use_consult = has_ticket and is_quality_run and (is_target_member or not name_recognized)
+    action_label = "咨询(用券保档)" if use_consult else "消除记忆(省券)"
+    task.log_info(
+        f"创伤中心决策: 当前战员=「{member_name or '未识别'}」，目标主战员=「{target_name}」，"
+        f"旅行券={ticket_count}，优质档={is_quality_run}"
+        f"(成功={expedition_succeeded}, 逃脱={is_escaped}, 强删={force_delete_storage_data}, 目标删档={target_archive_deleted})，"
+        f"执行={action_label}"
+    )
+
+    if use_consult:
+        consult_box = next(
+            (
+                b for b in task.all_texts
+                if 0.64 <= (b.x + b.width / 2) / task.width <= 0.90
+                and 0.88 <= (b.y + b.height / 2) / task.height <= 0.97
+                and "咨询" in _normalize_text(b.name)
+            ),
+            None,
+        )
+        if consult_box:
+            task.click_box(consult_box)
         else:
-            _move_and_click(task, 0.798 if has_ticket else 0.702, 0.924)
-        task.sleep(0.5)
+            _move_and_click(task, 0.798, 0.924)
+    else:
+        erase_box = next(
+            (
+                b for b in task.all_texts
+                if 0.60 <= (b.x + b.width / 2) / task.width <= 0.82
+                and 0.88 <= (b.y + b.height / 2) / task.height <= 0.97
+                and "消除记忆" in _normalize_text(b.name)
+            ),
+            None,
+        )
+        if erase_box:
+            task.click_box(erase_box)
+        else:
+            _move_and_click(task, 0.702, 0.924)
+    task.sleep(0.5)
     return True
 
 

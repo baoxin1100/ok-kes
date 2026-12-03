@@ -5293,10 +5293,12 @@ def handle_expedition_result(task: TriggerTask):
     failed_box = find_box_at_point(task, 0.296, 0.719)
     if hasattr(task, 'node_status'):
         task.node_status['total_rounds'] += 1
+    succeeded = False
     if complete_box and "完成" in complete_box.name:
         if hasattr(task, 'node_status'):
             task.node_status['success_rounds'] += 1
             task.log_info("出击模式探险结果: 成功")
+        succeeded = True
     elif complete_box and "失败" in complete_box.name:
         if not _get_config_value(task, '只打第一层', False):
             task.log_info("出击模式探险结果: 失败")
@@ -5305,16 +5307,20 @@ def handle_expedition_result(task: TriggerTask):
     elif not complete_box and not failed_box:
         if _get_config_value(task, '只打第一层', False) and task.node_status.get('pass_final_boss_count', 0) >= 1: # 完成第一层任务
             task.log_info("卡厄思模式探险结果: 成功")
+            succeeded = True
         elif not _get_config_value(task, '只打第一层', False) and not task.node_status.get('is_escaped', 0): # 完成了任务且没有逃脱
             task.node_status['success_rounds'] += 1
             task.log_info("卡厄思模式探险结果: 成功")
+            succeeded = True
         else:
             task.log_info("卡厄思模式探险结果: 失败")
     else:
         task.log_info("卡厄思模式探险结果: 失败")
+    if hasattr(task, 'node_status') and isinstance(task.node_status, dict):
+        task.node_status['expedition_succeeded'] = succeeded
     task.log_info(f"探险完成，成功次数/总次数={task.node_status['success_rounds']}/{task.node_status['total_rounds']}")
     if hasattr(task, 'node_status'):
-        reset_mission_status(task)
+        reset_mission_status(task, clear_trauma_state=False)
     return False
 
 
@@ -5329,7 +5335,9 @@ def _initial_node_status():
             "memory_process_done": False, "first_checkpoint_checked": False,
             "octopus_weapon_missed": False,
             "copied_card_counts": {}, "pending_copy_card": "",
-            "reward_card_counts": {}, "pending_reward_card": ""}
+            "reward_card_counts": {}, "pending_reward_card": "",
+            "expedition_succeeded": None, "force_delete_storage_data": False,
+            "target_archive_deleted": False}
 
 
 def _initial_member_status():
@@ -5544,17 +5552,37 @@ def reset_all_status(task: TriggerTask):
     _load_chaos_run_state(task)
 
 
-def reset_mission_status(task: TriggerTask):
+def _clear_trauma_run_state(task: TriggerTask):
+    """清空创伤中心判定所需的上一局品质与删档标记（仅在回到首页开新局时调用）。"""
+    ns = getattr(task, 'node_status', None)
+    if isinstance(ns, dict):
+        ns['expedition_succeeded'] = None
+        ns['is_escaped'] = False
+        ns['force_delete_storage_data'] = False
+        ns['target_archive_deleted'] = False
+
+
+def reset_mission_status(task: TriggerTask, clear_trauma_state: bool = True):
     """重置任务状态：保留任务统计和目标成员特征状态，重置其他状态并清除单局快照。"""
     ns = getattr(task, 'node_status', None)
     if ns is not None:
         keep = {'total_rounds': ns.get('total_rounds', 0),
                 'success_rounds': ns.get('success_rounds', 0),
                 'save_target_member': ns.get('save_target_member', False)}
+        if not clear_trauma_state:
+            keep['expedition_succeeded'] = ns.get('expedition_succeeded')
+            keep['is_escaped'] = ns.get('is_escaped', False)
+            keep['force_delete_storage_data'] = ns.get('force_delete_storage_data', False)
+            keep['target_archive_deleted'] = ns.get('target_archive_deleted', False)
         task.node_status = _initial_node_status()
         task.node_status['total_rounds'] = keep['total_rounds']
         task.node_status['success_rounds'] = keep['success_rounds']
         task.node_status['save_target_member'] = keep['save_target_member']
+        if not clear_trauma_state:
+            task.node_status['expedition_succeeded'] = keep['expedition_succeeded']
+            task.node_status['is_escaped'] = keep['is_escaped']
+            task.node_status['force_delete_storage_data'] = keep['force_delete_storage_data']
+            task.node_status['target_archive_deleted'] = keep['target_archive_deleted']
     task.member_status = _initial_member_status()
     _clear_chaos_run_state(task)
     _reset_meditation_state(task)
