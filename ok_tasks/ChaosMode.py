@@ -66,7 +66,7 @@ class ChaosMode(TriggerTask):
         self.default_config['首层未刷到刻印重开'] = False
         self.default_config['最终战前已命中词条至少为多少'] = 0
         self.default_config['刻印优先级'] = []
-        self.default_config['卡牌奖励优先级'] = ["梦之边境"]
+        self.default_config['卡牌奖励列表'] = ["梦之边境"]
         self.default_config['指定记忆卡牌'] = ""
         self.default_config['加工记忆词条'] = ""
         self.default_config['优先训练'] = False
@@ -152,7 +152,11 @@ class ChaosMode(TriggerTask):
         )
         self.config_description['优先训练'] = (
             "开启后，在休息点不再冥想和休息，优先点击右上角“训练”获取中立卡牌；"
-            "未命中“卡牌奖励优先级”时跳过并确认返回，随后继续执行商店等后续流程。"
+            "未命中“卡牌奖励列表”时跳过并确认返回，随后继续执行商店等后续流程。"
+        )
+        self.config_description['卡牌奖励列表'] = (
+            "按填写数量控制本局每种奖励卡牌的获取上限（填1张只拿1次；"
+            "填入多张时每一项计为1次获取配额，不限先后顺序，例如填“卡1,卡1,卡2”则本局最多拿2张卡1和1张卡2）。"
         )
         self.config_description['指定章鱼武器'] = (
             "填写目标章鱼武器名称（如混沌之识/混沌指控、乱世之触/混沌触手、怪异之壳/异常外壳、灾难之像/祸之圣炮、错乱之骰/错乱骰子，多个可用逗号分隔，留空不生效）；"

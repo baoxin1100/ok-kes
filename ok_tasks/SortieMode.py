@@ -44,7 +44,7 @@ class SortieMode(TriggerTask):
         self.default_config["商店刷新信用点阈值"] = 300
         self.default_config["优先移除基础牌"] = True
         self.default_config["几轮后停止(0为不停止)"] = 0
-        self.default_config["卡牌奖励优先级"] = ["梦之边境", "装备包"]
+        self.default_config["卡牌奖励列表"] = ["梦之边境", "装备包"]
         self.default_config["丢弃卡牌优先级"] = ["展开极光", "极光剑", "凝聚极光"]
         self.default_config["任务优先级"] = ["选取随机3条命运","信用点增加", "移除"]
         self.default_config["拉黑任务"] = ["咒术卡牌", "压力"]

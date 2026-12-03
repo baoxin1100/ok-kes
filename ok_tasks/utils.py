@@ -80,9 +80,34 @@ def _get_card_list(task: TriggerTask, key):
     return list(value) if isinstance(value, (list, tuple)) else []
 
 
+def _get_card_reward_list_raw(task: TriggerTask):
+    """读取卡牌奖励列表配置（兼容旧版“卡牌奖励优先级”键名）。"""
+    priority = _get_card_list(task, "卡牌奖励列表")
+    if not priority:
+        priority = _get_card_list(task, "卡牌奖励优先级")
+    return [str(name).strip() for name in priority if isinstance(name, str) and name.strip()]
+
+
+def _get_remaining_card_reward_list(task: TriggerTask):
+    """按配额返回本局仍可继续获取的卡牌奖励列表（每一项计为1次获取配额）。"""
+    configured = _get_card_reward_list_raw(task)
+    if not configured:
+        return []
+    quota = {}
+    for name in configured:
+        quota[name] = quota.get(name, 0) + 1
+    ns = getattr(task, "node_status", None)
+    taken_counts = ns.get("reward_card_counts", {}) if isinstance(ns, dict) else {}
+    remaining = []
+    for name in configured:
+        if name not in remaining and taken_counts.get(name, 0) < quota[name]:
+            remaining.append(name)
+    return remaining
+
+
 def _get_card_reward_priority(task: TriggerTask):
-    """读取卡牌奖励优先级，并将刷初始卡牌配置置于最高优先级。"""
-    priority = _get_card_list(task, "卡牌奖励优先级")
+    """读取本局剩余可获取的卡牌奖励列表，并将刷初始卡牌配置置于最高优先级。"""
+    priority = _get_remaining_card_reward_list(task)
     initial_card_name = _get_config_value(task, "刷初始卡牌", "")
     initial_card_name = initial_card_name.strip() if isinstance(initial_card_name, str) else ""
     if initial_card_name:
@@ -341,7 +366,7 @@ def _find_active_confirm_box(task: TriggerTask):
 
 
 def _commit_pending_copy_card(task: TriggerTask):
-    """在点击底部确认按钮时提交待确认的复制卡牌计数。"""
+    """在点击底部确认按钮时提交待确认的复制卡牌及奖励卡牌计数。"""
     ns = getattr(task, "node_status", None)
     if not isinstance(ns, dict):
         return
@@ -350,6 +375,21 @@ def _commit_pending_copy_card(task: TriggerTask):
         counts = ns.setdefault("copied_card_counts", {})
         counts[pending] = counts.get(pending, 0) + 1
         task.log_info(f"确认复制卡牌「{pending}」，本局累计复制次数={counts[pending]}")
+    pending_reward = ns.pop("pending_reward_card", "")
+    if pending_reward:
+        _record_reward_card_taken(task, pending_reward)
+
+
+def _record_reward_card_taken(task: TriggerTask, card_key: str):
+    """记录本局已获取的卡牌奖励列表配额计数。"""
+    if not card_key:
+        return
+    ns = getattr(task, "node_status", None)
+    if not isinstance(ns, dict):
+        return
+    counts = ns.setdefault("reward_card_counts", {})
+    counts[card_key] = counts.get(card_key, 0) + 1
+    task.log_info(f"确认获取奖励卡牌「{card_key}」，本局累计获取次数={counts[card_key]}")
 
 
 def _recognize_cards_by_features(
@@ -2281,6 +2321,7 @@ def handle_card_reward(task: TriggerTask):
     active_confirm = _find_active_confirm_box(task)
     if active_confirm:
         task.log_info("卡牌奖励页面：检测到确认按钮已激活（卡牌已选中），直接点击确认避免重复点击取消选中")
+        _commit_pending_copy_card(task)
         task.click_box(active_confirm)
         task.sleep(1)
         return True
@@ -2290,6 +2331,11 @@ def handle_card_reward(task: TriggerTask):
         task.log_info("卡牌奖励页面未识别到卡牌，等待下一轮处理")
         return True
 
+    ns = getattr(task, "node_status", None)
+    if isinstance(ns, dict):
+        ns["pending_reward_card"] = ""
+
+    raw_configured_rewards = _get_card_reward_list_raw(task)
     priority = _get_card_reward_priority(task)
 
     initial_card_name = _get_config_value(task, "刷初始卡牌", "")
@@ -2320,30 +2366,41 @@ def handle_card_reward(task: TriggerTask):
 
     target_matches = _match_target_cards(task, cards)
     configured_priorities = [p for p in priority if p]
-    if configured_priorities:
+    if raw_configured_rewards:
+        if not configured_priorities:
+            task.log_info("卡牌奖励页面: 本局卡牌奖励列表配额已全部完成，跳过本次选卡")
         for click_position, matched_card in target_matches:
-            if matched_card and any(
-                pri_name in matched_card["name"]
-                and _edit_distance(pri_name, matched_card["name"], max_dist=1)
-                for pri_name in configured_priorities
-            ):
+            if not matched_card:
+                continue
+            matched_pri = next(
+                (
+                    pri_name for pri_name in configured_priorities
+                    if pri_name in matched_card["name"]
+                    and _edit_distance(pri_name, matched_card["name"], max_dist=1)
+                ),
+                None,
+            )
+            if matched_pri:
                 task.log_info(
-                    f"卡牌奖励页面: target卡牌「{matched_card['name']}」命中卡牌奖励优先级，优先点击位置{click_position}"
+                    f"卡牌奖励页面: target卡牌「{matched_card['name']}」命中卡牌奖励列表「{matched_pri}」，优先点击位置{click_position}"
                 )
+                if isinstance(ns, dict):
+                    ns["pending_reward_card"] = matched_pri
                 _move_and_click(task, *click_position)
                 task.sleep(1)
                 return True
     elif target_matches:
         click_position = target_matches[0][0]
         task.log_info(
-            f"卡牌奖励页面: 卡牌奖励优先级为空，使用target卡牌兜底点击位置{click_position}"
+            f"卡牌奖励页面: 卡牌奖励列表为空，使用target卡牌兜底点击位置{click_position}"
         )
         _move_and_click(task, *click_position)
         task.sleep(1)
         return True
 
     chosen_card = None
-    for pri_name in priority:
+    chosen_pri_name = ""
+    for pri_name in configured_priorities:
         chosen_card = next(
             (
                 card for card in cards
@@ -2354,12 +2411,13 @@ def handle_card_reward(task: TriggerTask):
             None,
         )
         if chosen_card:
+            chosen_pri_name = pri_name
             task.log_info(
-                f"按优先级选择卡牌: {chosen_card['name']}（配置: {pri_name}）"
+                f"按卡牌奖励列表选择卡牌: {chosen_card['name']}（配置: {pri_name}）"
             )
             break
 
-    if chosen_card is None:
+    if chosen_card is None and configured_priorities:
         refresh_boxes = []
         for attempt in range(3):
             refresh_boxes = []
@@ -2394,8 +2452,9 @@ def handle_card_reward(task: TriggerTask):
                         None,
                     )
                     if chosen_card:
+                        chosen_pri_name = pri_name
                         task.log_info(
-                            f"按优先级选择卡牌: {chosen_card['name']}（配置: {pri_name}）"
+                            f"按卡牌奖励列表选择卡牌: {chosen_card['name']}（配置: {pri_name}）"
                         )
                         break
                 if chosen_card is not None:
@@ -2428,6 +2487,8 @@ def handle_card_reward(task: TriggerTask):
 
     if chosen_card:
         task.log_info(f"卡牌奖励页面触发选卡事件，点击「{chosen_card['name']}」")
+        if isinstance(ns, dict) and chosen_pri_name:
+            ns["pending_reward_card"] = chosen_pri_name
         _move_and_click(task, chosen_card["x"], chosen_card["y"])
         task.sleep(1)
         return True
@@ -5229,7 +5290,8 @@ def _initial_node_status():
             "neutral_card_count": 0, "memory_escape_pending": False,
             "memory_process_done": False, "first_checkpoint_checked": False,
             "octopus_weapon_missed": False,
-            "copied_card_counts": {}, "pending_copy_card": ""}
+            "copied_card_counts": {}, "pending_copy_card": "",
+            "reward_card_counts": {}, "pending_reward_card": ""}
 
 
 def _initial_member_status():
@@ -5349,7 +5411,8 @@ def reset_layer_status(task: TriggerTask):
                 'memory_escape_pending': ns.get('memory_escape_pending', False),
                 'first_checkpoint_checked': ns.get('first_checkpoint_checked', False),
                 'octopus_weapon_missed': ns.get('octopus_weapon_missed', False),
-                'copied_card_counts': dict(ns.get('copied_card_counts', {}) or {})}
+                'copied_card_counts': dict(ns.get('copied_card_counts', {}) or {}),
+                'reward_card_counts': dict(ns.get('reward_card_counts', {}) or {})}
         task.node_status = _initial_node_status()
         task.node_status['pass_final_boss_count'] = keep['pass_final_boss_count']
         task.node_status['total_rounds'] = keep['total_rounds']
@@ -5363,6 +5426,7 @@ def reset_layer_status(task: TriggerTask):
         task.node_status['first_checkpoint_checked'] = keep['first_checkpoint_checked']
         task.node_status['octopus_weapon_missed'] = keep['octopus_weapon_missed']
         task.node_status['copied_card_counts'] = keep['copied_card_counts']
+        task.node_status['reward_card_counts'] = keep['reward_card_counts']
 
 
 def handle_close_button(task: TriggerTask):
@@ -5463,11 +5527,8 @@ def handle_card_assign(task: TriggerTask):
             refresh_count = (int(count_match.group(1)), int(count_match.group(2)))
             break
 
-    reward_priority_config = _get_card_list(task, "卡牌奖励优先级")
-    has_reward_priority = any(
-        isinstance(item, str) and item.strip()
-        for item in reward_priority_config
-    )
+    reward_priority_config = _get_remaining_card_reward_list(task)
+    has_reward_priority = bool(reward_priority_config)
     priority = _get_card_reward_priority(task)
     matched_card_name = next(
         (config_name for config_name in priority
@@ -5593,9 +5654,13 @@ def handle_card_assign(task: TriggerTask):
             f"购买卡牌需要{card_price}信用点，当前{current_credit}，点击「购买」"
         )
         task.click_box(purchase_box)
+        if matched_card_name:
+            _record_reward_card_taken(task, matched_card_name)
         _record_neutral_card(task)
         task.sleep(1)
         return True
+    if matched_card_name:
+        _record_reward_card_taken(task, matched_card_name)
     _record_neutral_card(task)
     return False
 
