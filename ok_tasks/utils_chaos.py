@@ -1558,7 +1558,7 @@ def handle_trauma_center(task: TriggerTask):
     task.next_frame()
     task.all_texts = _simplify_texts(task.ocr())
 
-    member_name = _get_region_text(task, (0.27, 0.41, 0.50, 0.48)).strip()
+    member_name = _get_region_text(task, (0.27, 0.39, 0.56, 0.50)).strip()
     target_name = str(_get_config_value(task, "刷存档主战员", "") or "").strip()
     norm_member = _normalize_text(member_name)
     norm_target = _normalize_text(target_name)
