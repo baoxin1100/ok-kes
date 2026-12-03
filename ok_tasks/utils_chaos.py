@@ -32,6 +32,13 @@ from utils import (
     _has_valid_target_member_feature,
     _match_engraving_text,
     _equipment_state,
+    _equipment_slot,
+    _equipment_priority,
+    _match_equipment_name,
+    _equipment_quality_at,
+    _save_chaos_run_state,
+    _discard_restored_run_state_if_new_run,
+    reset_mission_status,
 )
 
 import re
@@ -441,6 +448,7 @@ def handle_season_chaos_initial_page(task: TriggerTask):
         return False
 
     task.log_info("检测到赛季卡厄思初始页面")
+    _discard_restored_run_state_if_new_run(task, "赛季卡厄思初始页面")
     value_text = _get_region_text(task, (0.684, 0.308, 0.982, 0.754))
     value_match = _match_storage_data_value(task, value_text)
     if not value_match:
@@ -519,6 +527,7 @@ def handle_zero_system_initial_page(task: TriggerTask):
         return False
 
     task.log_info("检测到零式系统初始页面")
+    _discard_restored_run_state_if_new_run(task, "零式系统初始页面")
     value_text = _get_region_text(task, (0.685, 0.317, 0.980, 0.825))
     value_match = _match_storage_data_value(task, value_text)
     required_level = int(
@@ -626,13 +635,58 @@ def _save_runtime_feature(task: TriggerTask, feature_name: str, region, target_r
     return True
 
 
-def _sync_target_member_engraving_from_archive(task: TriggerTask, member_index: int):
-    """在战斗员信息页面同步目标主战员当前已装备的刻印词条（仅刻印刷取开启时生效）。"""
-    if not _is_engraving_farm_enabled(task):
-        return
+def _extract_archive_popup_equipment(task: TriggerTask, slot: int, base_x: float):
+    """从战斗员界面打开的装备详情弹窗中识别当前槽位的装备名称与品质。"""
+    x1 = max(0.05, base_x - 0.18)
+    x2 = min(0.95, base_x + 0.36)
+    type_box = next(
+        (
+            b for b in task.all_texts
+            if x1 <= (b.x + b.width / 2) / task.width <= x2
+            and 0.25 <= (b.y + b.height / 2) / task.height <= 0.56
+            and b.name.strip()
+            and _equipment_slot(task, b.name.strip()) is not None
+        ),
+        None,
+    )
+    if not type_box:
+        return "", ""
 
+    type_cx = (type_box.x + type_box.width / 2) / task.width
+    type_cy = (type_box.y + type_box.height / 2) / task.height
+    name_candidates = [
+        b for b in task.all_texts
+        if b is not type_box
+        and b.name.strip()
+        and abs((b.x + b.width / 2) / task.width - type_cx) <= 0.18
+        and 0.015 <= type_cy - (b.y + b.height / 2) / task.height <= 0.12
+    ]
+    name_box = max(
+        name_candidates,
+        key=lambda b: (b.y + b.height / 2) / task.height,
+        default=None,
+    )
+    ocr_name = name_box.name.strip() if name_box else ""
+    if not ocr_name:
+        return "", ""
+
+    canonical_name, _ = _match_equipment_name(ocr_name, _equipment_priority(task, slot))
+    resolved_name = canonical_name or ocr_name
+    quality = ""
+    if name_box is not None:
+        sample_x = max(0.02, name_box.x / task.width - 0.04)
+        sample_y = (name_box.y + name_box.height / 2) / task.height
+        detected_quality, _ = _equipment_quality_at(task, (sample_x, sample_y))
+        if detected_quality:
+            quality = detected_quality
+    return resolved_name, quality
+
+
+def _sync_target_member_engraving_from_archive(task: TriggerTask, member_index: int):
+    """在战斗员信息页面同步目标主战员当前已装备的装备名称、品质及刻印词条。"""
     equipment = _equipment_state(task)
-    eng_priority = _engraving_priority(task)
+    engraving_enabled = _is_engraving_farm_enabled(task)
+    eng_priority = _engraving_priority(task) if engraving_enabled else []
 
     for slot in range(3):
         base_x = 0.145 + member_index * 0.273 + slot * 0.078
@@ -640,79 +694,91 @@ def _sync_target_member_engraving_from_archive(task: TriggerTask, member_index: 
         slot_eng_type, slot_score, _ = _detect_engraving_icon(
             task, slot_roi, base_scales=(0.55, 0.60, 0.65), threshold=0.75
         )
-        if not slot_eng_type:
-            continue
-
-        task.log_info(
-            f"战斗员界面: 第{member_index + 1}号主战员第{slot + 1}号装备槽检测到{slot_eng_type}刻印(置信度={slot_score:.3f})，点击查看词条"
-        )
         _move_and_click(task, base_x + 0.040, 0.895)
         task.sleep(0.8)
         task.next_frame()
-
-        title_type, _, title_center = _detect_engraving_icon(
-            task, (0.15, 0.30, 0.90, 0.50), base_scales=(0.58, 0.65, 0.72), threshold=0.75
-        )
-        _, _, desc_center = _detect_engraving_icon(
-            task, (0.15, 0.42, 0.85, 0.70), base_scales=(0.48, 0.533, 0.59), threshold=0.75
-        )
-        if desc_center is None and title_center is not None:
-            tri_roi = (
-                max(0.0, title_center[0] - 0.15),
-                min(1.0, title_center[1] + 0.10),
-                min(1.0, title_center[0] + 0.25),
-                min(1.0, title_center[1] + 0.32),
-            )
-            for _ in range(5):
-                _, tri_center = _match_engraving_template(
-                    task, "engraving_scroll_down.png", tri_roi, (0.58, 0.65, 0.72), 0.80
-                )
-                if tri_center is None:
-                    break
-                _move_and_click(task, tri_center[0], tri_center[1])
-                task.sleep(0.6)
-                task.next_frame()
-                _, _, desc_center = _detect_engraving_icon(
-                    task, (0.15, 0.42, 0.85, 0.70), base_scales=(0.48, 0.533, 0.59), threshold=0.75
-                )
-                if desc_center is not None:
-                    break
-
         task.all_texts = _simplify_texts(task.ocr())
-        if desc_center is not None:
-            desc_region = (
-                max(0.0, desc_center[0] - 0.02),
-                max(0.0, desc_center[1] - 0.025),
-                min(1.0, desc_center[0] + 0.38),
-                min(1.0, desc_center[1] + 0.18),
-            )
-        elif title_center is not None:
-            desc_region = (
-                max(0.0, title_center[0] - 0.16),
-                min(1.0, title_center[1] + 0.06),
-                min(1.0, title_center[0] + 0.28),
-                min(1.0, title_center[1] + 0.28),
-            )
-        else:
-            desc_region = (0.15, 0.42, 0.85, 0.72)
 
-        engraving_text = _extract_engraving_description(task, desc_region, desc_center)
-        eng_kw, eng_rank = _match_engraving_text(engraving_text, eng_priority)
-        record = {
-            "type": title_type or slot_eng_type,
-            "text": engraving_text,
-            "rank": eng_rank,
-        }
-        task.log_info(
-            f"战斗员界面同步刻印: 槽位={slot + 1}，词条=「{engraving_text}」，"
-            f"匹配配置={f'「{eng_kw}」(优先级={eng_rank + 1})' if eng_kw else '未命中'}"
-        )
-        equipment["engravings"][slot] = record
+        equip_name, equip_quality = _extract_archive_popup_equipment(task, slot, base_x)
+        if not equip_name:
+            equipment["names"][slot] = ""
+            equipment["qualities"][slot] = ""
+            equipment["descriptions"][slot] = ""
+            equipment["engravings"][slot] = {"type": "", "text": "", "rank": None}
+            continue
+
+        equipment["names"][slot] = equip_name
+        equipment["qualities"][slot] = equip_quality
+
+        if engraving_enabled and slot_eng_type:
+            task.log_info(
+                f"战斗员界面: 第{member_index + 1}号主战员第{slot + 1}号装备槽「{equip_name}」检测到{slot_eng_type}刻印(置信度={slot_score:.3f})"
+            )
+            title_type, _, title_center = _detect_engraving_icon(
+                task, (0.15, 0.30, 0.90, 0.50), base_scales=(0.58, 0.65, 0.72), threshold=0.75
+            )
+            _, _, desc_center = _detect_engraving_icon(
+                task, (0.15, 0.42, 0.85, 0.70), base_scales=(0.48, 0.533, 0.59), threshold=0.75
+            )
+            if desc_center is None and title_center is not None:
+                tri_roi = (
+                    max(0.0, title_center[0] - 0.15),
+                    min(1.0, title_center[1] + 0.10),
+                    min(1.0, title_center[0] + 0.25),
+                    min(1.0, title_center[1] + 0.32),
+                )
+                for _ in range(5):
+                    _, tri_center = _match_engraving_template(
+                        task, "engraving_scroll_down.png", tri_roi, (0.58, 0.65, 0.72), 0.80
+                    )
+                    if tri_center is None:
+                        break
+                    _move_and_click(task, tri_center[0], tri_center[1])
+                    task.sleep(0.6)
+                    task.next_frame()
+                    _, _, desc_center = _detect_engraving_icon(
+                        task, (0.15, 0.42, 0.85, 0.70), base_scales=(0.48, 0.533, 0.59), threshold=0.75
+                    )
+                    if desc_center is not None:
+                        break
+                task.all_texts = _simplify_texts(task.ocr())
+
+            if desc_center is not None:
+                desc_region = (
+                    max(0.0, desc_center[0] - 0.02),
+                    max(0.0, desc_center[1] - 0.025),
+                    min(1.0, desc_center[0] + 0.38),
+                    min(1.0, desc_center[1] + 0.18),
+                )
+            elif title_center is not None:
+                desc_region = (
+                    max(0.0, title_center[0] - 0.16),
+                    min(1.0, title_center[1] + 0.06),
+                    min(1.0, title_center[0] + 0.28),
+                    min(1.0, title_center[1] + 0.28),
+                )
+            else:
+                desc_region = (0.15, 0.42, 0.85, 0.72)
+
+            engraving_text = _extract_engraving_description(task, desc_region, desc_center)
+            eng_kw, eng_rank = _match_engraving_text(engraving_text, eng_priority)
+            equipment["engravings"][slot] = {
+                "type": title_type or slot_eng_type,
+                "text": engraving_text,
+                "rank": eng_rank,
+            }
+        else:
+            equipment["engravings"][slot] = {"type": "", "text": "", "rank": None}
 
         # 点击弹窗外上方空白区域返回战斗员界面
         _move_and_click(task, 0.500, 0.150)
         task.sleep(0.6)
         task.next_frame()
+
+    task.log_info(
+        f"战斗员界面同步完成: 装备={equipment['names']}，品质={equipment['qualities']}，"
+        f"刻印={[e.get('text') or e.get('type') or '无' for e in equipment['engravings']]}"
+    )
 
     task.log_info(f"刻印刷取: 启动时已同步目标主战员各槽位刻印={equipment['engravings']}")
     task._last_change_time = time.time()
@@ -809,6 +875,20 @@ def handle_archive_target_member(task: TriggerTask):
                     f"第{index + 1}个主战员「{member_name}」命中刷存档主战员「{target_name}」"
                 )
             _sync_target_member_engraving_from_archive(task, index)
+            if getattr(task, "_restored_from_run_state", False):
+                synced_names = _equipment_state(task).get("names", [])
+                ns = getattr(task, "node_status", {})
+                has_mid_run_progress = (
+                    ns.get("pass_final_boss_count", 0) > 0
+                    or ns.get("first_checkpoint_checked", False)
+                    or ns.get("octopus_weapon_missed", False)
+                )
+                if all(not n for n in synced_names) and has_mid_run_progress:
+                    task.log_info(
+                        "信息统计页面检测到目标主战员装备全为空，与恢复的快照进度不符（可能已手动重开），丢弃快照并重置本局状态"
+                    )
+                    task.node_status["save_target_member"] = True
+                    reset_mission_status(task)
             task.node_status["save_target_member"] = True
             _move_and_click(task, 0.960, 0.054)
             task.sleep(1)
@@ -934,6 +1014,7 @@ def handle_zero_system_home(task: TriggerTask):
     codex = find_box_at_point(task, 0.812, 0.469)
     if title and _get_game_text(task, '零式系统') in title.name and codex and codex.name == "法典":
         task.log_info("检测到零式系统首页，点击法典")
+        _discard_restored_run_state_if_new_run(task, "零式系统首页")
         task.click_box(codex)
         task.sleep(2)
         return True

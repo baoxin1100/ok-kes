@@ -250,6 +250,7 @@ def _record_removed_cards(task: TriggerTask, count=1):
         f"本局移除卡牌数量增加{count}，"
         f"当前共{node_status['removed_card_count']}张"
     )
+    _save_chaos_run_state(task)
 
 
 def _record_neutral_card(task: TriggerTask):
@@ -264,6 +265,7 @@ def _record_neutral_card(task: TriggerTask):
         f"本局获得中立牌数量增加1，"
         f"当前共{node_status['neutral_card_count']}张"
     )
+    _save_chaos_run_state(task)
 
 
 def _parse_discounted_price(price_text):
@@ -381,6 +383,7 @@ def _commit_pending_copy_card(task: TriggerTask):
         counts = ns.setdefault("copied_card_counts", {})
         counts[pending] = counts.get(pending, 0) + 1
         task.log_info(f"确认复制卡牌「{pending}」，本局累计复制次数={counts[pending]}")
+        _save_chaos_run_state(task)
     pending_reward = ns.pop("pending_reward_card", "")
     if pending_reward:
         _record_reward_card_taken(task, pending_reward)
@@ -396,6 +399,7 @@ def _record_reward_card_taken(task: TriggerTask, card_key: str):
     counts = ns.setdefault("reward_card_counts", {})
     counts[card_key] = counts.get(card_key, 0) + 1
     task.log_info(f"确认获取奖励卡牌「{card_key}」，本局累计获取次数={counts[card_key]}")
+    _save_chaos_run_state(task)
 
 
 def _recognize_cards_by_features(
@@ -2082,6 +2086,7 @@ def handle_settlement(task: TriggerTask):
             passed = task.node_status['pass_final_boss_count']
             task.log_info(f"检测到boss结算页面且 reach_final_boss=True，通关层数+1 (当前: {passed})")
             reset_layer_status(task)
+            _save_chaos_run_state(task)
         task.sleep(1)
         return True
     return False
@@ -3261,12 +3266,14 @@ def handle_equipment(task: TriggerTask):
                 if matched_octopus:
                     if isinstance(ns, dict):
                         ns["octopus_weapon_missed"] = False
+                        _save_chaos_run_state(task)
                     task.log_info(
                         f"刷出章鱼武器「{new_equipment['ocr_name']}」，命中指定章鱼武器 {octopus_targets}，继续后续流程"
                     )
                 else:
                     if isinstance(ns, dict) and not ns.get("octopus_weapon_missed", False):
                         ns["octopus_weapon_missed"] = True
+                        _save_chaos_run_state(task)
                         passed_cp = bool(ns.get("first_checkpoint_checked", False))
                         task.log_info(
                             f"刷出章鱼武器「{new_equipment['ocr_name']}」，未命中指定章鱼武器 {octopus_targets}（"
@@ -4349,6 +4356,7 @@ def handle_route_selection(task: TriggerTask):
             task.node_status['precision_memory_visited'] = False
             task.node_status['memory_process_done'] = False
             task.log_info(f"离开路线选择页面，当前节点计数: {task.node_status['node_count']}")
+            _save_chaos_run_state(task)
         return False
 
     # 是路线选择页面，标记进入新节点
@@ -4363,6 +4371,7 @@ def handle_route_selection(task: TriggerTask):
             and task.node_status.get('node_type') == "结算"
         ):
             task.node_status['first_checkpoint_checked'] = True
+            _save_chaos_run_state(task)
             if task.node_status.get('octopus_weapon_missed', False):
                 task._force_delete_archive_no_engraving = True
                 task.log_info(
@@ -4841,6 +4850,7 @@ def handle_rest(task: TriggerTask):
         if not _wait_for_rest_confirm(task):
             return True
         task.node_status['flash_or_rest'] = False
+        _save_chaos_run_state(task)
         return True
 
     if rest_feature and "免费" not in free_text:
@@ -5184,6 +5194,7 @@ def handle_view_original(task: TriggerTask):
                         and desc_keyword == flash_priority[0]
                     ):
                         task.node_status["get_specific_flash"] = True
+                        _save_chaos_run_state(task)
                         task.log_info("已命中闪光优先级第一项，记录已获得特定闪光")
                     break
             if chosen_card:
@@ -5212,6 +5223,7 @@ def handle_view_original(task: TriggerTask):
                 f"冥想卡牌「{configured_name}」状态更新为"
                 f"{'待冥想' if meditation_completed else '无需冥想'}"
             )
+        _save_chaos_run_state(task)
 
     if chosen_card is None and target_boxes:
         click_position = target_click_positions[0]
@@ -5243,6 +5255,7 @@ def handle_escape(task: TriggerTask):
         task.node_status["is_escaped"] = True
         task.node_status["memory_escape_pending"] = False
         task._memory_escape_tried_esc = False
+        _clear_chaos_run_state(task)
         task.sleep(0.5)
         return True
     return False
@@ -5374,8 +5387,142 @@ def _finish_only_first_layer(task: TriggerTask) -> bool:
     return False
 
 
+_CHAOS_RUN_STATE_NODE_KEYS = (
+    "pass_final_boss_count",
+    "first_checkpoint_checked",
+    "octopus_weapon_missed",
+    "get_specific_flash",
+    "removed_card_count",
+    "neutral_card_count",
+    "reward_card_counts",
+    "copied_card_counts",
+    "memory_escape_pending",
+)
+
+
+def _chaos_run_state_path():
+    """返回卡厄思单局运行时状态快照文件路径。"""
+    from ok.util.config import Config
+    from ok.util.file import get_relative_path
+
+    config_folder = get_relative_path(Config.config_folder)
+    os.makedirs(config_folder, exist_ok=True)
+    return os.path.join(config_folder, "chaos_run_state.json")
+
+
+def _save_chaos_run_state(task: TriggerTask):
+    """持久化当前卡厄思单局关键进度与配额，供中途重启恢复使用。"""
+    if "刷存档主战员" not in getattr(task, "default_config", {}):
+        return
+    ns = getattr(task, "node_status", None)
+    if not isinstance(ns, dict):
+        return
+    try:
+        import json
+
+        target_name = str(_get_config_value(task, "刷存档主战员", "") or "").strip()
+        node_payload = {k: ns.get(k) for k in _CHAOS_RUN_STATE_NODE_KEYS}
+        node_payload["card_reward_counts"] = dict(ns.get("reward_card_counts", {}) or {})
+        meditation_state = dict(_member_deck_state(task).get("冥想", {}) or {})
+        payload = {
+            "target_member_name": target_name,
+            "updated_at": time.time(),
+            "node_status": node_payload,
+            "meditation_state": meditation_state,
+        }
+        path = _chaos_run_state_path()
+        tmp_path = path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, path)
+    except Exception:
+        pass
+
+
+def _clear_chaos_run_state(task: TriggerTask = None):
+    """清除本地卡厄思单局运行时快照文件。"""
+    if task is not None:
+        task._restored_from_run_state = False
+    try:
+        path = _chaos_run_state_path()
+        if os.path.exists(path):
+            os.remove(path)
+    except Exception:
+        pass
+
+
+def _load_chaos_run_state(task: TriggerTask, max_age_seconds: int = 7200):
+    """任务启动初始化时按条件恢复有效快照（同目标主战员且2小时内）。"""
+    if "刷存档主战员" not in getattr(task, "default_config", {}):
+        return False
+    task._restored_from_run_state = False
+    try:
+        import json
+
+        path = _chaos_run_state_path()
+        if not os.path.exists(path):
+            return False
+        with open(path, "r", encoding="utf-8") as f:
+            payload = json.load(f)
+        if not isinstance(payload, dict):
+            _clear_chaos_run_state(task)
+            return False
+
+        saved_target = str(payload.get("target_member_name") or "").strip()
+        current_target = str(_get_config_value(task, "刷存档主战员", "") or "").strip()
+        updated_at = float(payload.get("updated_at") or 0)
+        age = time.time() - updated_at
+        if saved_target != current_target or age < 0 or age > max_age_seconds:
+            task.log_info(
+                f"旧局状态快照已失效（目标={saved_target}->{current_target}，耗时={int(age)}秒），已清除"
+            )
+            _clear_chaos_run_state(task)
+            return False
+
+        saved_ns = payload.get("node_status")
+        if isinstance(saved_ns, dict) and isinstance(getattr(task, "node_status", None), dict):
+            for key in _CHAOS_RUN_STATE_NODE_KEYS:
+                if key in saved_ns and saved_ns[key] is not None:
+                    task.node_status[key] = saved_ns[key]
+            if not task.node_status.get("reward_card_counts") and isinstance(
+                saved_ns.get("card_reward_counts"), dict
+            ):
+                task.node_status["reward_card_counts"] = dict(saved_ns["card_reward_counts"])
+
+        saved_meditation = payload.get("meditation_state")
+        if isinstance(saved_meditation, dict):
+            deck = _member_deck_state(task)
+            deck["冥想"] = dict(saved_meditation)
+
+        task._restored_from_run_state = True
+        task.log_info(
+            f"已从本地快照恢复卡厄思单局状态（目标主战员={current_target}，"
+            f"通关层数={task.node_status.get('pass_final_boss_count', 0)}，"
+            f"已过首检查点={task.node_status.get('first_checkpoint_checked', False)}，"
+            f"奖励计数={task.node_status.get('reward_card_counts', {})}，"
+            f"复制计数={task.node_status.get('copied_card_counts', {})}）"
+        )
+        return True
+    except Exception:
+        _clear_chaos_run_state(task)
+        return False
+
+
+def _discard_restored_run_state_if_new_run(task: TriggerTask, source: str = "新局页面"):
+    """若启动后首次进入新局初始/首页，丢弃恢复的快照并按新局重置。"""
+    has_restored = getattr(task, "_restored_from_run_state", False)
+    if not has_restored:
+        try:
+            has_restored = os.path.exists(_chaos_run_state_path())
+        except Exception:
+            has_restored = False
+    if has_restored:
+        task.log_info(f"检测到{source}，丢弃恢复的旧局快照并按新局重置")
+        reset_mission_status(task)
+
+
 def reset_all_status(task: TriggerTask):
-    """重置所有状态：恢复节点状态和目标主战员状态。"""
+    """重置所有状态：恢复节点状态和目标主战员状态，并尝试恢复有效单局快照。"""
     if getattr(task, 'node_status', None) is not None:
         task.node_status = _initial_node_status()
     task.member_status = _initial_member_status()
@@ -5393,10 +5540,11 @@ def reset_all_status(task: TriggerTask):
     task._shop_page_sig = None
     task._in_data_collected_page = False
     task._force_delete_archive_no_engraving = False
+    _load_chaos_run_state(task)
 
 
 def reset_mission_status(task: TriggerTask):
-    """重置任务状态：保留任务统计和目标成员特征状态，重置其他状态。"""
+    """重置任务状态：保留任务统计和目标成员特征状态，重置其他状态并清除单局快照。"""
     ns = getattr(task, 'node_status', None)
     if ns is not None:
         keep = {'total_rounds': ns.get('total_rounds', 0),
@@ -5407,6 +5555,7 @@ def reset_mission_status(task: TriggerTask):
         task.node_status['success_rounds'] = keep['success_rounds']
         task.node_status['save_target_member'] = keep['save_target_member']
     task.member_status = _initial_member_status()
+    _clear_chaos_run_state(task)
     _reset_meditation_state(task)
     task._pending_removed_card_count = 0
     task._season_observe_clicked = False
