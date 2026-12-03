@@ -1412,7 +1412,6 @@ def handle_data_collected(task: TriggerTask):
     node_status = getattr(task, 'node_status', None)
     box = find_box_at_point(task, 0.505, 0.111)
     if not (box and _get_game_text(task, '存储数据收集完成') in box.name):
-        # 仅在确实进入过存储数据收集完成页面并离开后，才清理强制删档标记
         if node_status is not None:
             node_status.pop('storage_delete_clicked', None)
         if getattr(task, '_in_data_collected_page', False) and not any(
@@ -1420,7 +1419,6 @@ def handle_data_collected(task: TriggerTask):
             for text_box in task.all_texts
         ):
             task._in_data_collected_page = False
-            task._force_delete_archive_no_engraving = False
         return False
 
     task._in_data_collected_page = True

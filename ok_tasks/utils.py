@@ -4081,6 +4081,11 @@ def handle_event_task(task: TriggerTask):
     bottom_box = find_box_at_point(task, 0.516, 0.971)
     if bottom_box and re.search(r'\d+/\d+', bottom_box.name):
         return False
+    data_collected_box = find_box_at_point(task, 0.505, 0.111)
+    if data_collected_box and _get_game_text(task, '存储数据收集完成') in data_collected_box.name:
+        return False
+    if _get_game_text(task, "存储数据") in _get_region_text(task, (0.111, 0.103, 0.338, 0.243)):
+        return False
 
     rewards = task.find_feature(
         feature_name=["taskreward", "task_reward2", "taskreward3"],
@@ -5554,6 +5559,8 @@ def reset_all_status(task: TriggerTask):
 
 def _clear_trauma_run_state(task: TriggerTask):
     """清空创伤中心判定所需的上一局品质与删档标记（仅在回到首页开新局时调用）。"""
+    task._force_delete_archive_no_engraving = False
+    task._in_data_collected_page = False
     ns = getattr(task, 'node_status', None)
     if isinstance(ns, dict):
         ns['expedition_succeeded'] = None
