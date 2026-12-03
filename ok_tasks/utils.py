@@ -2457,9 +2457,25 @@ def _equipment_priority(task: TriggerTask, slot):
 _EQUIPMENT_NAME_SYNONYM_GROUPS = (
     ("混沌之识", "混沌指控"),
     ("乱世之触", "混沌触手"),
+    ("怪异之壳", "异常外壳"),
+    ("灾难之像", "祸之圣炮"),
+    ("错乱之骰", "错乱骰子"),
     ("翠绿之昼", "深绿白昼"),
     ("翠绿之夜", "深绿黑夜"),
     ("翠绿的枷锁", "深绿桎梏"),
+)
+
+_OCTOPUS_WEAPON_NAMES = (
+    "混沌之识",
+    "混沌指控",
+    "乱世之触",
+    "混沌触手",
+    "怪异之壳",
+    "异常外壳",
+    "灾难之像",
+    "祸之圣炮",
+    "错乱之骰",
+    "错乱骰子",
 )
 
 
@@ -2814,25 +2830,23 @@ def _count_matched_engravings(task: TriggerTask, equipment=None):
     return sum(1 for eng in engravings if isinstance(eng, dict) and bool(eng.get("type")))
 
 
-def _get_specified_equipment_targets(task: TriggerTask):
-    """读取“指定装备”配置关键字列表，留空返回空列表。"""
-    raw = str(_get_config_value(task, "指定装备", "") or "").strip()
+def _get_specified_octopus_weapons(task: TriggerTask):
+    """读取“指定章鱼武器”配置关键字列表，留空返回空列表。"""
+    raw = str(_get_config_value(task, "指定章鱼武器", "") or "").strip()
     if not raw:
         return []
     return [item.strip() for item in re.split(r"[,，\n]+", raw) if item.strip()]
 
 
-def _has_specified_equipment(task: TriggerTask, targets=None):
-    """判断目标主战员当前已装备中是否包含任意指定装备（兼容简繁同义名）。"""
-    if targets is None:
-        targets = _get_specified_equipment_targets(task)
-    if not targets:
-        return True
-    names = _equipment_state(task).get("names", ["", "", ""])
-    return any(
-        name and _match_equipment_name(name, targets)[0] is not None
-        for name in names
-    )
+def _is_octopus_weapon(equipment_info):
+    """判断待选装备是否属于章鱼事件掉落的 5 种神话武器之一（兼容简繁同义名）。"""
+    if not isinstance(equipment_info, dict):
+        return False
+    for key in ("ocr_name", "name"):
+        val = str(equipment_info.get(key) or "").strip()
+        if val and _match_equipment_name(val, _OCTOPUS_WEAPON_NAMES)[0] is not None:
+            return True
+    return False
 
 
 def _check_graduation_before_final_boss(task: TriggerTask):
@@ -3167,6 +3181,30 @@ def handle_equipment(task: TriggerTask):
                 task.sleep(1)
                 return True
             return False
+
+        if not is_purchase_page and _is_octopus_weapon(new_equipment):
+            octopus_targets = _get_specified_octopus_weapons(task)
+            if octopus_targets:
+                matched_octopus = any(
+                    str(new_equipment.get(k) or "").strip()
+                    and _match_equipment_name(new_equipment.get(k), octopus_targets)[0] is not None
+                    for k in ("ocr_name", "name")
+                )
+                ns = getattr(task, "node_status", None)
+                if matched_octopus:
+                    if isinstance(ns, dict):
+                        ns["octopus_weapon_missed"] = False
+                    task.log_info(
+                        f"刷出章鱼武器「{new_equipment['ocr_name']}」，命中指定章鱼武器 {octopus_targets}，继续后续流程"
+                    )
+                else:
+                    if isinstance(ns, dict) and not ns.get("octopus_weapon_missed", False):
+                        ns["octopus_weapon_missed"] = True
+                        passed_cp = bool(ns.get("first_checkpoint_checked", False))
+                        task.log_info(
+                            f"刷出章鱼武器「{new_equipment['ocr_name']}」，未命中指定章鱼武器 {octopus_targets}（"
+                            f"{'已过第1层检查点，返回路线页后将直接退出重来' if passed_cp else '尚未过第1层检查点，将在第1层检查点操作完成后退出重来'}）"
+                        )
         equipment_desc = new_equipment["description"]
         task.log_info(f"待安装装备描述: 「{equipment_desc}」")
 
@@ -4258,16 +4296,23 @@ def handle_route_selection(task: TriggerTask):
             and task.node_status.get('node_type') == "结算"
         ):
             task.node_status['first_checkpoint_checked'] = True
-            specified_equips = _get_specified_equipment_targets(task)
-            if specified_equips and not _has_specified_equipment(task, specified_equips):
-                current_equips = _equipment_state(task).get("names", ["", "", ""])
+            if task.node_status.get('octopus_weapon_missed', False):
                 task.log_info(
-                    f"第1层检查点（结算节点）完成后未获得指定装备 {specified_equips}"
-                    f"（当前装备={current_equips}），点击右上角菜单按钮执行重开"
+                    "第1层检查点（结算节点）已完成且本局刷出的章鱼武器未命中「指定章鱼武器」，点击右上角菜单按钮执行重开"
                 )
                 _move_and_click(task, 0.959, 0.053)
                 task.sleep(1.5)
                 return True
+        if (
+            task.node_status.get('first_checkpoint_checked', False)
+            and task.node_status.get('octopus_weapon_missed', False)
+        ):
+            task.log_info(
+                "已过第1层检查点且刷出的章鱼武器未命中「指定章鱼武器」，点击右上角菜单按钮直接退出重来"
+            )
+            _move_and_click(task, 0.959, 0.053)
+            task.sleep(1.5)
+            return True
         task.node_status['enter_new_node'] = True
 
     task.log_info("检测到路线选择页面，按优先级依次点击节点")
@@ -5183,6 +5228,7 @@ def _initial_node_status():
             "get_specific_flash": False, "removed_card_count": 0,
             "neutral_card_count": 0, "memory_escape_pending": False,
             "memory_process_done": False, "first_checkpoint_checked": False,
+            "octopus_weapon_missed": False,
             "copied_card_counts": {}, "pending_copy_card": ""}
 
 
@@ -5302,6 +5348,7 @@ def reset_layer_status(task: TriggerTask):
                 'neutral_card_count': ns.get('neutral_card_count', 0),
                 'memory_escape_pending': ns.get('memory_escape_pending', False),
                 'first_checkpoint_checked': ns.get('first_checkpoint_checked', False),
+                'octopus_weapon_missed': ns.get('octopus_weapon_missed', False),
                 'copied_card_counts': dict(ns.get('copied_card_counts', {}) or {})}
         task.node_status = _initial_node_status()
         task.node_status['pass_final_boss_count'] = keep['pass_final_boss_count']
@@ -5314,6 +5361,7 @@ def reset_layer_status(task: TriggerTask):
         task.node_status['neutral_card_count'] = keep['neutral_card_count']
         task.node_status['memory_escape_pending'] = keep['memory_escape_pending']
         task.node_status['first_checkpoint_checked'] = keep['first_checkpoint_checked']
+        task.node_status['octopus_weapon_missed'] = keep['octopus_weapon_missed']
         task.node_status['copied_card_counts'] = keep['copied_card_counts']
 
 
