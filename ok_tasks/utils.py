@@ -23,6 +23,45 @@ def _normalize_text(text):
     return _t2s.convert(_jp2t.convert(text))
 
 
+def _normalize_match_text(text) -> str:
+    """在日繁转简基础上移除空白并转为小写，用于卡牌/装备/关键词容错匹配。"""
+    if text is None:
+        return ""
+    return re.sub(r"\s+", "", _normalize_text(str(text))).lower()
+
+
+def _text_contains(keyword, text) -> bool:
+    """忽略空白与英文字母大小写判断 text 是否包含 keyword。"""
+    norm_kw = _normalize_match_text(keyword)
+    norm_txt = _normalize_match_text(text)
+    return bool(norm_kw and norm_kw in norm_txt)
+
+
+def _text_matches_bidirectional(first, second, max_dist=None) -> bool:
+    """忽略空白与英文字母大小写进行双向包含匹配，可选编辑距离限制。"""
+    norm_first = _normalize_match_text(first)
+    norm_second = _normalize_match_text(second)
+    if not norm_first or not norm_second:
+        return False
+    if norm_first not in norm_second and norm_second not in norm_first:
+        return False
+    if max_dist is not None:
+        return _edit_distance(norm_first, norm_second, max_dist=max_dist)
+    return True
+
+
+def _text_matches_reward_keyword(keyword, card_name) -> bool:
+    """奖励卡牌名称匹配：忽略空白与大小写，包含且编辑距离<=1。"""
+    norm_kw = _normalize_match_text(keyword)
+    norm_name = _normalize_match_text(card_name)
+    return bool(
+        norm_kw
+        and norm_name
+        and norm_kw in norm_name
+        and _edit_distance(norm_kw, norm_name, max_dist=1)
+    )
+
+
 def _edit_distance(s1, s2, max_dist=1):
     """计算两个字符串的编辑距离是否 <= max_dist。"""
     if abs(len(s1) - len(s2)) > max_dist:
@@ -41,9 +80,13 @@ def _edit_distance(s1, s2, max_dist=1):
 
 
 def is_subsequence(first: str, second: str) -> bool:
-    """判断第一个字符串是否为第二个字符串的子序列。"""
-    second_iter = iter(second)
-    return all(char in second_iter for char in first)
+    """判断第一个字符串是否为第二个字符串的子序列（忽略空白与英文字母大小写）。"""
+    norm_first = _normalize_match_text(first)
+    norm_second = _normalize_match_text(second)
+    if not norm_first:
+        return True
+    second_iter = iter(norm_second)
+    return all(char in second_iter for char in norm_first)
 
 
 def _move_and_click(task: TriggerTask, x, y):
@@ -1514,7 +1557,7 @@ def select_card(task: TriggerTask, card_names, count=1, action=""):
                 if card["selected"]:
                     continue
                 card_name = card["name"].strip()
-                if target not in card_name and card_name not in target:
+                if not _text_matches_bidirectional(target, card_name):
                     continue
                 task.log_info(
                     f"{page}: 命中优先级「{target}」，点击目标卡牌「{card['name']}」"
@@ -2358,7 +2401,7 @@ def handle_card_reward(task: TriggerTask):
     )
     if initial_card_name and is_initial_node:
         initial_card = next(
-            (card for card in cards if initial_card_name in card["name"]),
+            (card for card in cards if _text_contains(initial_card_name, card["name"])),
             None,
         )
         if initial_card:
@@ -2386,8 +2429,7 @@ def handle_card_reward(task: TriggerTask):
             matched_pri = next(
                 (
                     pri_name for pri_name in configured_priorities
-                    if pri_name in matched_card["name"]
-                    and _edit_distance(pri_name, matched_card["name"], max_dist=1)
+                    if _text_matches_reward_keyword(pri_name, matched_card["name"])
                 ),
                 None,
             )
@@ -2416,8 +2458,7 @@ def handle_card_reward(task: TriggerTask):
             (
                 card for card in cards
                 if pri_name
-                and pri_name in card["name"]
-                and _edit_distance(pri_name, card["name"], max_dist=1)
+                and _text_matches_reward_keyword(pri_name, card["name"])
             ),
             None,
         )
@@ -2457,8 +2498,7 @@ def handle_card_reward(task: TriggerTask):
                         (
                             card for card in cards
                             if pri_name
-                            and pri_name in card["name"]
-                            and _edit_distance(pri_name, card["name"], max_dist=1)
+                            and _text_matches_reward_keyword(pri_name, card["name"])
                         ),
                         None,
                     )
@@ -2552,17 +2592,19 @@ _OCTOPUS_WEAPON_NAMES = (
 
 
 def _equipment_name_variants(name):
-    """展开已知简繁同义装备名，使装备优先级匹配同时兼容简/繁客户端。"""
-    normalized = _normalize_text(str(name or "")).strip()
+    """展开已知简繁同义装备名，使装备优先级匹配同时兼容简/繁客户端及大小写/空白差异。"""
+    normalized = _normalize_match_text(name)
     if not normalized:
         return []
     variants = [normalized]
     for group in _EQUIPMENT_NAME_SYNONYM_GROUPS:
         for alias in group:
-            if alias in normalized:
+            norm_alias = _normalize_match_text(alias)
+            if norm_alias in normalized:
                 for other in group:
-                    if other != alias:
-                        variants.append(normalized.replace(alias, other))
+                    norm_other = _normalize_match_text(other)
+                    if norm_other != norm_alias:
+                        variants.append(normalized.replace(norm_alias, norm_other))
     return variants
 
 
@@ -2692,11 +2734,7 @@ def _matching_meditation_card_names(task: TriggerTask, cards):
     for configured_name in meditation_state:
         for card in cards:
             recognized_name = str(card.get("name", "")).strip()
-            if (
-                recognized_name
-                and (configured_name in recognized_name or recognized_name in configured_name)
-                and _edit_distance(configured_name, recognized_name, max_dist=1)
-            ):
+            if _text_matches_bidirectional(configured_name, recognized_name, max_dist=1):
                 matched_names.append(configured_name)
                 break
     return matched_names
@@ -3788,7 +3826,7 @@ def handle_copy_card_choice(task: TriggerTask):
             if not matched_card:
                 continue
             matched_pri = next(
-                (pri_name for pri_name in remaining_entries if pri_name in matched_card["name"]),
+                (pri_name for pri_name in remaining_entries if _text_contains(pri_name, matched_card["name"])),
                 None,
             )
             if matched_pri:
@@ -3811,7 +3849,7 @@ def handle_copy_card_choice(task: TriggerTask):
 
     for pri_name in remaining_entries:
         for card in cards:
-            if card["name"] and pri_name in card["name"]:
+            if card["name"] and _text_contains(pri_name, card["name"]):
                 quota_info = (
                     f"，已复制={copied_counts.get(pri_name, 0)}/{quota[pri_name]}"
                     if use_quota
@@ -5741,8 +5779,7 @@ def handle_card_assign(task: TriggerTask):
     priority = _get_card_reward_priority(task)
     matched_card_name = next(
         (config_name for config_name in priority
-         if card_name and config_name
-         and (config_name in card_name or card_name in config_name)),
+         if _text_matches_bidirectional(config_name, card_name)),
         None,
     )
     if matched_card_name:
