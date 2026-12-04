@@ -417,13 +417,24 @@ def _match_blacklisted_affix(text: str, blacklist):
     return None
 
 
-def _scroll_affix_region(task: TriggerTask, x: float, start_y: float, end_y: float, scroll_amount: int = -5):
+def _scroll_affix_region(
+    task: TriggerTask,
+    x: float,
+    start_y: float,
+    end_y: float,
+    scroll_amount: int = -5,
+    page: str = "法典词条",
+):
     """在法典词条区域向下滚动（ADB 使用慢速带停顿上滑，PC 端使用滚轮）。"""
     if task.is_adb():
-        task.swipe_relative(x, start_y, x, end_y, duration=0.9, settle_time=0.6)
+        task.log_info(
+            f"{page}: ADB从({x:.3f}, {start_y:.3f})滑动到({x:.3f}, {end_y:.3f})查看隐藏词条"
+        )
+        task.swipe_relative(x, start_y, x, end_y, duration=1, settle_time=1)
         task.sleep(0.5)
     else:
         cy = (start_y + end_y) / 2
+        task.log_info(f"{page}: 在({x:.3f}, {cy:.3f})向下滚动({scroll_amount})查看隐藏词条")
         task.move_relative(x, cy)
         task.scroll_relative(x, cy, scroll_amount)
         task.sleep(0.4)
@@ -508,10 +519,15 @@ def handle_season_chaos_initial_page(task: TriggerTask):
         if blacklist:
             blacklisted_kw = _match_blacklisted_affix(combined_affix_text, blacklist)
             if not blacklisted_kw:
-                _scroll_affix_region(task, 0.83, 0.72, 0.45, scroll_amount=-5)
+                _scroll_affix_region(
+                    task, 0.83, 0.72, 0.45, scroll_amount=-5, page="赛季卡厄思初始页面"
+                )
                 task.next_frame()
                 task.all_texts = _simplify_texts(task.ocr())
                 scrolled_text = _get_region_text(task, (0.684, 0.308, 0.982, 0.754))
+                task.log_info(
+                    f"赛季卡厄思初始页面: 上滑后文本是否变化={scrolled_text != value_text}"
+                )
                 combined_affix_text = f"{value_text}\n{scrolled_text}"
                 blacklisted_kw = _match_blacklisted_affix(combined_affix_text, blacklist)
             if blacklisted_kw:
@@ -611,13 +627,19 @@ def handle_zero_system_initial_page(task: TriggerTask):
             hit_kw = _match_blacklisted_affix(value_text, blacklist) if blacklist else None
             if not hit_kw and blacklist:
                 prev_scrolled = value_text
-                for _ in range(2):
-                    _scroll_affix_region(task, 0.83, 0.80, 0.45, scroll_amount=-5)
+                for scroll_idx in range(2):
+                    _scroll_affix_region(
+                        task, 0.83, 0.73, 0.45, scroll_amount=-5, page="零号系统主界面"
+                    )
                     task.next_frame()
                     task.all_texts = _simplify_texts(task.ocr())
                     scrolled_text = _get_region_text(task, (0.685, 0.317, 0.980, 0.860))
+                    changed = scrolled_text != prev_scrolled
+                    task.log_info(
+                        f"零号系统主界面: 第{scroll_idx + 1}次上滑后文本是否变化={changed}"
+                    )
                     hit_kw = _match_blacklisted_affix(scrolled_text, blacklist)
-                    if hit_kw or scrolled_text == prev_scrolled:
+                    if hit_kw or not changed:
                         break
                     prev_scrolled = scrolled_text
             if not hit_kw:
@@ -1099,7 +1121,9 @@ def handle_discovery_select(task: TriggerTask):
             for index in sorted(need_swipe):
                 region = option_regions[index]
                 cx = (region[0] + region[2]) / 2
-                _scroll_affix_region(task, cx, 0.76, 0.45, scroll_amount=-5)
+                _scroll_affix_region(
+                    task, cx, 0.73, 0.45, scroll_amount=-5, page=f"获得法典选项{index + 1}"
+                )
             task.next_frame()
             task.all_texts = _simplify_texts(task.ocr())
             for index in need_swipe:
