@@ -40,6 +40,7 @@ class ChaosMode(TriggerTask):
         self.default_config['拉黑任务'] = ["咒术卡牌", "压力"]
         self.default_config['命运优先级'] = []
         self.default_config['拉黑命运'] = []
+        self.default_config['拉黑卡厄思词条'] = []
         # 闪光卡牌优先级配置，按列表顺序匹配卡牌名称与描述的组合文本
         self.default_config['闪光优先级'] = [
             "剑雨感应：生成2张极光剑",
@@ -183,6 +184,10 @@ class ChaosMode(TriggerTask):
         )
         self.config_description['拉黑命运'] = (
             "命运选择界面避开名称或效果描述命中关键字的命运（如“领导力”“中立”等）；若三个命运均被拉黑则自动跳过。"
+        )
+        self.config_description['拉黑卡厄思词条'] = (
+            "在赛季卡厄思与零号系统进本前（及获得法典三选一）自动识别橙字词条，优先保证“存储数据保存上限大于多少”达标，"
+            "其次避开此处填写的黑名单词条（如“不安,坏疽,疾病,损失”）；支持简繁同义互通与大小写忽略，留空不生效。"
         )
         self.config_description['指定记忆卡牌'] = (
             "赛季卡厄思第1层通关后选择记忆卡牌时匹配的关键字；留空则不刷取特定记忆卡牌，直接随机选卡继续第2层；填写关键字则会在5次重新搜索用尽仍未命中时退出重来。"

@@ -9,6 +9,7 @@ for _p in (_ROOT, os.path.join(_ROOT, "ok_tasks")):
         sys.path.insert(0, _p)
 
 import utils
+import utils_chaos
 
 
 class TestTextMatching(unittest.TestCase):
@@ -48,6 +49,26 @@ class TestTextMatching(unittest.TestCase):
 
         eng_kw, eng_idx = utils._match_engraving_text("AP + 1 伤害提升 30%", ["ap+1伤害提升30%"])
         self.assertEqual((eng_kw, eng_idx), ("ap+1伤害提升30%", 0))
+
+    def test_chaos_affix_blacklist_matching(self):
+        task_list = types.SimpleNamespace(
+            default_config={"拉黑卡厄思词条": []},
+            config={"拉黑卡厄思词条": ["不安", "坏疽", "疾病"]},
+        )
+        bl = utils_chaos._get_chaos_affix_blacklist(task_list)
+        self.assertEqual(bl, ["不安", "坏疽", "疾病"])
+        self.assertEqual(utils_chaos._match_blacklisted_affix("【壞疽3】回合開始時HP減少3%", bl), "坏疽")
+        self.assertEqual(utils_chaos._match_blacklisted_affix("【不安1】在安全區域無法休息", bl), "不安")
+        self.assertIsNone(utils_chaos._match_blacklisted_affix("【暴君3】怪物攻击力增加30%", bl))
+
+        task_str = types.SimpleNamespace(
+            default_config={"拉黑卡厄思词条": []},
+            config={"拉黑卡厄思词条": "不安, 损失\n疾病"},
+        )
+        self.assertEqual(
+            utils_chaos._get_chaos_affix_blacklist(task_str),
+            ["不安", "损失", "疾病"],
+        )
 
 
 if __name__ == "__main__":

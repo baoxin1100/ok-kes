@@ -40,6 +40,7 @@ from utils import (
     _discard_restored_run_state_if_new_run,
     _clear_trauma_run_state,
     _normalize_text,
+    _text_contains,
     reset_mission_status,
 )
 
@@ -394,6 +395,28 @@ def _match_storage_data_value(task: TriggerTask, text: str):
     return re.search(r"(\d+)\s*[pP][tT]", text)
 
 
+def _get_chaos_affix_blacklist(task: TriggerTask):
+    """读取“拉黑卡厄思词条”配置（支持列表或逗号/换行分隔字符串），留空返回空列表。"""
+    raw = _get_config_value(task, "拉黑卡厄思词条", [])
+    if isinstance(raw, (list, tuple)):
+        items = raw
+    elif isinstance(raw, str):
+        items = re.split(r"[,，;；\n]+", raw)
+    else:
+        return []
+    return [str(item).strip() for item in items if str(item).strip()]
+
+
+def _match_blacklisted_affix(text: str, blacklist):
+    """检查文本是否命中任意拉黑卡厄思词条（兼容简繁、空格与大小写），命中返回关键字，否则返回 None。"""
+    if not text or not blacklist:
+        return None
+    for kw in blacklist:
+        if _text_contains(kw, text):
+            return kw
+    return None
+
+
 def _get_season_chaos_currency(task: TriggerTask):
     """读取赛季卡厄思初始页面右上角的赛季货币数量（忽略左侧形如4/4的入场券）。"""
     candidates = []
@@ -466,9 +489,25 @@ def handle_season_chaos_initial_page(task: TriggerTask):
         f"当前存储数据保存上限={data_value_level}pt，"
         f"要求大于等于{required_level}pt"
     )
+    blacklist = _get_chaos_affix_blacklist(task)
+    combined_affix_text = value_text
+    blacklisted_kw = None
     if data_value_level >= required_level:
-        _reset_season_observe_state(task)
-        return False
+        if blacklist:
+            blacklisted_kw = _match_blacklisted_affix(combined_affix_text, blacklist)
+            if not blacklisted_kw:
+                task.swipe_relative(0.83, 0.68, 0.83, 0.50, duration=0.35)
+                task.sleep(0.35)
+                task.next_frame()
+                task.all_texts = _simplify_texts(task.ocr())
+                scrolled_text = _get_region_text(task, (0.684, 0.45, 0.982, 0.754))
+                combined_affix_text = f"{value_text}\n{scrolled_text}"
+                blacklisted_kw = _match_blacklisted_affix(combined_affix_text, blacklist)
+            if blacklisted_kw:
+                task.log_info(f"赛季卡厄思初始页面：词条命中黑名单「{blacklisted_kw}」，准备再次观测刷新")
+        if not blacklisted_kw:
+            _reset_season_observe_state(task)
+            return False
 
     if getattr(task, "_season_observe_exhausted", False):
         task.log_info("已判定当前赛季货币不足以继续再次观测，跳过刷新直接进入")
@@ -496,7 +535,7 @@ def handle_season_chaos_initial_page(task: TriggerTask):
             return False
 
     # 3. 防卡死兜底：比对连续刷新前后的 pt 与下方词条文本是否变化
-    current_sig = (data_value_level, value_text)
+    current_sig = (data_value_level, combined_affix_text)
     if getattr(task, "_season_observe_clicked", False):
         if current_sig == getattr(task, "_season_observe_last_sig", None):
             unchanged = getattr(task, "_season_observe_unchanged_count", 0) + 1
@@ -513,7 +552,16 @@ def handle_season_chaos_initial_page(task: TriggerTask):
 
     task._season_observe_last_sig = current_sig
     task._season_observe_clicked = True
-    task.log_info("存储数据保存上限不足，点击再次观测")
+    if blacklisted_kw:
+        task.log_info(f"命中黑名单词条「{blacklisted_kw}」，点击再次观测")
+    else:
+        task.log_info("存储数据保存上限不足，点击再次观测")
+    observe_boxes = [
+        box for box in task.all_texts
+        if observe_region[0] <= (box.x + box.width / 2) / task.width <= observe_region[2]
+        and observe_region[1] <= (box.y + box.height / 2) / task.height <= observe_region[3]
+        and "再次观测" in box.name
+    ] or observe_boxes
     task.click_box(observe_boxes[0])
     task.sleep(1)
     return True
@@ -966,49 +1014,132 @@ def handle_battle_auto_check(task: TriggerTask):
     return True
 
 
-def handle_discovery_select(task: TriggerTask): #忘了按个页面要用
-    """发现选择页面：标题区域内出现「获得法典」文本即为该页面，选择达到配置层级的存储数据，否则取消。"""
+def _find_craft_button_in_region(task: TriggerTask, region, keyword: str):
+    """在指定区域内查找包含 keyword 的按钮 box。"""
+    x1, y1, x2, y2 = region
+    return next(
+        (
+            b for b in getattr(task, "all_texts", []) or []
+            if x1 <= (b.x + b.width / 2) / task.width <= x2
+            and y1 <= (b.y + b.height / 2) / task.height <= y2
+            and keyword in b.name
+        ),
+        None,
+    )
+
+
+def handle_discovery_select(task: TriggerTask):
+    """获得法典（三选一）页面：排除神卡厄思，优先选择满足 pt 上限且未命中拉黑词条的法典；否则按需重随或兜底。"""
     title_text = _get_region_text(task, (0.313, 0.010, 0.670, 0.193))
     if "获得法典" not in title_text:
         return False
 
-    task.log_info(f"检测到发现选择页面，标题区域文本=「{title_text}」")
+    task.log_info(f"检测到获得法典页面，标题区域文本=「{title_text}」")
+    confirm_box = _find_craft_button_in_region(task, (0.74, 0.88, 0.97, 0.97), "确认")
+    if confirm_box and is_button_active(task, confirm_box):
+        task.log_info("获得法典页面：确认按钮已激活（蓝），点击确认")
+        task.click_box(confirm_box)
+        task.sleep(1)
+        return True
+
     required_level = int(
         _get_config_value(task, "存储数据保存上限大于多少", 120)
     )
+    blacklist = _get_chaos_affix_blacklist(task)
     option_regions = [
         (0.058, 0.358, 0.315, 0.800),
         (0.370, 0.356, 0.629, 0.796),
         (0.682, 0.356, 0.940, 0.796),
     ]
+    before_texts = [_get_region_text(task, region) for region in option_regions]
+    after_texts = ["", "", ""]
+    if blacklist:
+        for region in option_regions:
+            cx = (region[0] + region[2]) / 2
+            task.swipe_relative(cx, 0.76, cx, 0.56, duration=0.35)
+            task.sleep(0.2)
+        task.sleep(0.25)
+        task.next_frame()
+        task.all_texts = _simplify_texts(task.ocr())
+        after_texts = [_get_region_text(task, region) for region in option_regions]
+
+    candidates = []
     for index, region in enumerate(option_regions):
-        option_text = _get_region_text(task, region)
+        option_text = before_texts[index]
+        merged_text = f"{option_text}\n{after_texts[index]}" if after_texts[index] else option_text
         level_match = _match_storage_data_value(task, option_text)
         if not level_match:
-            task.log_info(
-                f"发现选项{index + 1}未识别到存储数据保存上限，"
-                f"区域文本=「{option_text}」"
-            )
+            task.log_info(f"法典选项{index + 1}未识别到存储数据保存上限（视为神卡厄思），排除")
+            candidates.append({
+                "index": index, "region": region, "is_god": True,
+                "pt": -1, "blacklisted_kw": None, "valid": False,
+            })
             continue
 
         data_value_level = int(level_match.group(1))
+        hit_kw = _match_blacklisted_affix(merged_text, blacklist) if blacklist else None
+        is_valid = (data_value_level >= required_level) and (hit_kw is None)
         task.log_info(
-            f"发现选项{index + 1}存储数据保存上限={data_value_level}，"
-            f"要求大于等于{required_level}"
+            f"法典选项{index + 1}: 存储上限={data_value_level}pt(要求>={required_level}pt)，"
+            f"黑名单={f'命中「{hit_kw}」' if hit_kw else '未命中'}"
         )
-        if data_value_level < required_level:
-            continue
+        candidates.append({
+            "index": index, "region": region, "is_god": False,
+            "pt": data_value_level, "blacklisted_kw": hit_kw, "valid": is_valid,
+        })
 
+    chosen = max(
+        (c for c in candidates if c["valid"]),
+        key=lambda c: (c["pt"], -c["index"]),
+        default=None,
+    )
+    if chosen is not None:
+        region = chosen["region"]
         click_x = (region[0] + region[2]) / 2
         click_y = (region[1] + region[3]) / 2
-        task.log_info(f"发现选项{index + 1}满足保存上限要求，点击该选项")
+        task.log_info(
+            f"法典选项{chosen['index'] + 1}满足条件（{chosen['pt']}pt，无黑名单词条），点击选中"
+        )
         _move_and_click(task, click_x, click_y)
-        task.sleep(1)
+        task.sleep(0.6)
+        task.next_frame()
+        task.all_texts = _simplify_texts(task.ocr())
+        confirm_box = _find_craft_button_in_region(task, (0.74, 0.88, 0.97, 0.97), "确认")
+        if confirm_box and is_button_active(task, confirm_box):
+            task.log_info("获得法典页面：确认按钮已激活，点击确认")
+            task.click_box(confirm_box)
+            task.sleep(1)
         return True
 
-    task.log_info("没有发现选项满足存储数据保存上限要求，点击取消")
-    _move_and_click(task, 0.961, 0.050)
-    task.sleep(1)
+    # 3张均不满足：检查底部是否有合成按钮（情况A）或仅确认按钮（情况B）
+    chaos_craft_box = _find_craft_button_in_region(task, (0.34, 0.88, 0.68, 0.97), "卡厄思合成")
+    normal_craft_box = _find_craft_button_in_region(task, (0.02, 0.88, 0.36, 0.97), "一般合成")
+    if chaos_craft_box or normal_craft_box:
+        if chaos_craft_box and is_button_active(task, chaos_craft_box):
+            task.log_info("3张候选法典均不满足要求，点击「卡厄思合成」重新三选一")
+            task.click_box(chaos_craft_box)
+            task.sleep(1.5)
+            return True
+        if normal_craft_box and is_button_active(task, normal_craft_box):
+            task.log_info("卡厄思合成不可用，改点「一般合成」重新三选一")
+            task.click_box(normal_craft_box)
+            task.sleep(1.5)
+            return True
+        task.log_info("卡厄思合成与一般合成均不可用（货币不足），兜底选择最佳非神卡厄思法典")
+
+    non_god_candidates = [c for c in candidates if not c["is_god"]]
+    fallback = max(
+        non_god_candidates or candidates,
+        key=lambda c: (c["pt"] >= required_level, c["pt"], -c["index"]),
+    )
+    region = fallback["region"]
+    click_x = (region[0] + region[2]) / 2
+    click_y = (region[1] + region[3]) / 2
+    task.log_info(
+        f"兜底选择法典选项{fallback['index'] + 1}（{fallback['pt']}pt），返回后由零号系统继续处理"
+    )
+    _move_and_click(task, click_x, click_y)
+    task.sleep(0.6)
     return True
 
 
@@ -1049,17 +1180,23 @@ def handle_memory_elimination(task: TriggerTask):
 
 
 def handle_chaos_craft(task: TriggerTask):
-    """卡厄思合成页面: 检测"卡厄思合成"(0.774,0.925)或"免费合成"(0.563,0.922)按钮，点击并等待。"""
-    box = find_box_at_point(task, 0.774, 0.925)
-    if box and "卡厄思合成" in box.name:
-        task.log_info(f"检测到卡厄思合成页面，点击「{box.name}」")
-        task.click_box(box)
+    """合成法典页面: 优先点击"卡厄思合成"，不可用时改点"一般合成"或"免费合成"。"""
+    chaos_box = _find_craft_button_in_region(task, (0.62, 0.88, 0.96, 0.97), "卡厄思合成")
+    if chaos_box and is_button_active(task, chaos_box):
+        task.log_info(f"检测到合成法典页面，点击「{chaos_box.name}」")
+        task.click_box(chaos_box)
         task.sleep(2)
         return True
-    box = find_box_at_point(task, 0.563, 0.922)
-    if box and "免费合成" in box.name:
-        task.log_info(f"检测到卡厄思合成页面，点击「{box.name}」")
-        task.click_box(box)
+    free_box = find_box_at_point(task, 0.563, 0.922)
+    if free_box and "免费合成" in free_box.name:
+        task.log_info(f"检测到合成法典页面，点击「{free_box.name}」")
+        task.click_box(free_box)
+        task.sleep(2)
+        return True
+    normal_box = _find_craft_button_in_region(task, (0.34, 0.88, 0.62, 0.97), "一般合成")
+    if normal_box and is_button_active(task, normal_box):
+        task.log_info(f"卡厄思合成不可用，改点「{normal_box.name}」")
+        task.click_box(normal_box)
         task.sleep(2)
         return True
     return False
