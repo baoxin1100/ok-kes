@@ -500,7 +500,7 @@ def handle_season_chaos_initial_page(task: TriggerTask):
                 task.sleep(0.35)
                 task.next_frame()
                 task.all_texts = _simplify_texts(task.ocr())
-                scrolled_text = _get_region_text(task, (0.684, 0.45, 0.982, 0.754))
+                scrolled_text = _get_region_text(task, (0.684, 0.308, 0.982, 0.754))
                 combined_affix_text = f"{value_text}\n{scrolled_text}"
                 blacklisted_kw = _match_blacklisted_affix(combined_affix_text, blacklist)
             if blacklisted_kw:
@@ -592,7 +592,7 @@ def handle_zero_system_initial_page(task: TriggerTask):
         task.sleep(0.4)
         task.next_frame()
         task.all_texts = _simplify_texts(task.ocr())
-        scrolled_text = _get_region_text(task, (0.685, 0.55, 0.980, 0.870))
+        scrolled_text = _get_region_text(task, (0.685, 0.317, 0.980, 0.860))
         combined_affix_text = f"{value_text}\n{scrolled_text}"
 
     data_value_level = None
