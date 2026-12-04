@@ -74,7 +74,6 @@ class ChaosMode(TriggerTask):
         self.default_config['首层刷特定闪光'] = False
         self.default_config['刷空档'] = False
         self.default_config['治疗崩溃'] = True
-        self.default_config['优先移除基础牌'] = True
         self.default_config['进入商店'] = False
         self.default_config['指定面具卡牌'] = "丢弃最多2张卡牌"
         self.default_config['面具卡牌刻印'] = "自身攻击卡牌伤害总量提升30%"

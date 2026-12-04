@@ -42,7 +42,6 @@ class SortieMode(TriggerTask):
         self.default_config["只打第一层"] = True
         self.default_config["进入商店"] = False
         self.default_config["商店刷新信用点阈值"] = 300
-        self.default_config["优先移除基础牌"] = True
         self.default_config["几轮后停止(0为不停止)"] = 0
         self.default_config["卡牌奖励列表"] = ["梦之边境", "装备包"]
         self.default_config["丢弃卡牌优先级"] = ["展开极光", "极光剑", "凝聚极光"]

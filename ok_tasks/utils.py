@@ -1570,14 +1570,16 @@ def _calibrate_flash_counts_from_deck(task: TriggerTask, cards: list[dict], flas
 
 
 def select_card(task: TriggerTask, card_names, count=1, action=""):
-    """使用卡组特征识别选择卡牌，支持滚动查找、基础牌移除和兜底选择。"""
+    """使用卡组特征识别选择卡牌，支持滚动查找、非目标基础牌兜底和兜底选择。"""
     selected = 0
     max_scrolls = 20
     page = f"select_card-{action}" if action else "select_card"
-    prefer_remove_base = (
+    is_shop_remove = (
         action == "移除"
-        and _get_config_value(task, "优先移除基础牌", True)
+        and bool(getattr(task, "_shop_remove_pending", False))
     )
+    if action == "移除":
+        task._shop_remove_pending = False
     prefer_target_member_row = (
         action == "移除"
         and _get_config_value(task, "刷空档", False) is True
@@ -1690,26 +1692,33 @@ def select_card(task: TriggerTask, card_names, count=1, action=""):
                 clicked = True
         return clicked
 
-    def click_target_member_row_cards(cards):
-        """刷空档时优先移除目标主战员同一排的卡牌。"""
-        if not prefer_target_member_row or selected >= count:
-            return False
+    def find_target_member_y():
+        """在当前选卡页面识别目标主战员头像中心 Y 坐标（未识别返回 None）。"""
         if not _has_valid_target_member_feature(task, "target_member_in_select_card"):
-            return False
+            return None
         target_member = task.find_one(
             feature_name="target_member_in_select_card",
             box=target_member_box,
             threshold=0.6,
         )
         if not target_member:
+            return None
+        return (target_member.y + target_member.height / 2) / task.height
+
+    def is_non_target_member_card(card, target_y):
+        """判断卡牌是否不在目标主战员所在行。"""
+        if target_y is None:
+            return True
+        return abs(card["y"] - target_y) > 0.25
+
+    def click_target_member_row_cards(cards):
+        """刷空档时优先移除目标主战员同一排的卡牌。"""
+        if not prefer_target_member_row or selected >= count:
             return False
-        target_y = (
-            target_member.y + target_member.height / 2
-        ) / task.height
-        task.log_info(
-            f"{page}: 刷空档找到目标主战员，相似度="
-            f"{target_member.confidence:.4f}，中心Y={target_y:.4f}"
-        )
+        target_y = find_target_member_y()
+        if target_y is None:
+            return False
+        task.log_info(f"{page}: 刷空档找到目标主战员，中心Y={target_y:.4f}")
         return click_cards(
             cards,
             lambda card: abs(card["y"] - target_y) <= 0.25,
@@ -1808,46 +1817,20 @@ def select_card(task: TriggerTask, card_names, count=1, action=""):
         if selected >= count:
             return True
 
-    if prefer_remove_base and selected < count:
-        bottom_to_top_cards = sorted(
-            cards,
-            key=lambda card: (card["y"], card["x"]),
-            reverse=True,
+    if is_shop_remove and selected < count:
+        if isinstance(getattr(task, "node_status", None), dict):
+            task.node_status["remove_list_exhausted"] = True
+            _save_chaos_run_state(task)
+        task.log_info(
+            f"{page}: 商店删卡未命中更多「移除卡牌列表」卡牌，标记 remove_list_exhausted=True 并跳过"
         )
-        click_cards(
-            bottom_to_top_cards,
-            lambda card: base_card_type in card["type"],
-            "底部页面优先移除基础牌，点击",
+    elif action == "移除" and not is_shop_remove and selected < count:
+        can_remove_other_base = (
+            task.name != "自动卡厄思模式"
+            or _has_valid_target_member_feature(task, "target_member_in_select_card")
         )
-        if selected >= count:
-            return True
-
-        up_scrolls = 0
-        while not single_page:
-            if _point_is_white(task, 0.982, 0.128, page):
-                task.log_info(f"{page}: 检测到已到达卡牌顶部")
-                break
-
-            if up_scrolls >= max_scrolls:
-                task.log_info(f"{page}: 向上滚动已达到{max_scrolls}次限制")
-                break
-
-            _scroll_card_page(task, 0.252, 0.179, 3, page)
-            up_scrolls += 1
-            cards = refresh_cards()
-            if not cards:
-                if find_action_button():
-                    task.log_info(
-                        f"{page}: 向上滚动后卡牌漏识别，但仍存在「{action}」按钮，"
-                        "继续向上滚动"
-                    )
-                    continue
-                task.log_info(f"{page}: 向上滚动后未识别到卡牌或操作按钮，终止选卡")
-                return False
-            click_target_member_row_cards(cards)
-            if selected >= count:
-                task.log_info(f"{page}: 已选中{selected}/{count}张卡牌")
-                return True
+        if can_remove_other_base:
+            target_y = find_target_member_y()
             bottom_to_top_cards = sorted(
                 cards,
                 key=lambda card: (card["y"], card["x"]),
@@ -1855,11 +1838,57 @@ def select_card(task: TriggerTask, card_names, count=1, action=""):
             )
             click_cards(
                 bottom_to_top_cards,
-                lambda card: base_card_type in card["type"],
-                "向上翻页找到基础牌，点击",
+                lambda card: base_card_type in card["type"]
+                and is_non_target_member_card(card, target_y),
+                "底部页面兜底移除其他主战员基础牌，点击",
             )
             if selected >= count:
                 return True
+
+            up_scrolls = 0
+            while not single_page:
+                if _point_is_white(task, 0.982, 0.128, page):
+                    task.log_info(f"{page}: 检测到已到达卡牌顶部")
+                    break
+
+                if up_scrolls >= max_scrolls:
+                    task.log_info(f"{page}: 向上滚动已达到{max_scrolls}次限制")
+                    break
+
+                _scroll_card_page(task, 0.252, 0.179, 3, page)
+                up_scrolls += 1
+                cards = refresh_cards()
+                if not cards:
+                    if find_action_button():
+                        task.log_info(
+                            f"{page}: 向上滚动后卡牌漏识别，但仍存在「{action}」按钮，"
+                            "继续向上滚动"
+                        )
+                        continue
+                    task.log_info(f"{page}: 向上滚动后未识别到卡牌或操作按钮，终止选卡")
+                    return False
+                click_target_member_row_cards(cards)
+                if selected >= count:
+                    task.log_info(f"{page}: 已选中{selected}/{count}张卡牌")
+                    return True
+                target_y = find_target_member_y()
+                bottom_to_top_cards = sorted(
+                    cards,
+                    key=lambda card: (card["y"], card["x"]),
+                    reverse=True,
+                )
+                click_cards(
+                    bottom_to_top_cards,
+                    lambda card: base_card_type in card["type"]
+                    and is_non_target_member_card(card, target_y),
+                    "向上翻页兜底移除其他主战员基础牌，点击",
+                )
+                if selected >= count:
+                    return True
+        else:
+            task.log_info(
+                f"{page}: 尚未获取目标主战员头像特征，跳过其他主战员基础牌兜底以防误删"
+            )
 
     task.all_texts = _simplify_texts(task.ocr())
     action_box = task.box_of_screen(0.424, 0.882, 1.000, 0.999)
@@ -1891,10 +1920,14 @@ def select_card(task: TriggerTask, card_names, count=1, action=""):
 
     cards = recognize_cards_in_deck(task, page=f"{page}-兜底")
     cards = filter_flash_priority_cards(cards)
+    target_y = find_target_member_y() if action == "移除" else None
     fallback_cards = sorted(
         cards,
-        key=lambda card: (card["y"], card["x"]),
-        reverse=True,
+        key=lambda card: (
+            0 if is_non_target_member_card(card, target_y) else 1,
+            -card["y"],
+            -card["x"],
+        ),
     )
     click_cards(fallback_cards, lambda card: True, "兜底补选卡牌，点击")
     task.log_info(f"{page}: 兜底处理完成，已选中{selected}/{count}张卡牌")
@@ -5044,7 +5077,13 @@ def handle_shop(task: TriggerTask):
             task.log_info(f"handle_shop: 当前信用点={current_credit}")
             cost_box = find_box_at_point(task, 0.724, 0.319)
             task.log_info(f"handle_shop: 0.724,0.319处费用文本='{cost_box.name if cost_box else None}'")
-            if cost_box and cost_box.name.isdigit():
+            remove_card_list = _get_card_list(task, "移除卡牌列表")
+            if not remove_card_list and not task.node_status.get("remove_list_exhausted", False):
+                task.node_status["remove_list_exhausted"] = True
+                _save_chaos_run_state(task)
+            if task.node_status.get("remove_list_exhausted", False):
+                task.log_info("德朗商店: 移除卡牌列表已清空或为空，跳过商店金币移除卡牌")
+            elif cost_box and cost_box.name.isdigit():
                 cost = int(cost_box.name)
                 if removed_card_count >= 5:
                     task.log_info(
@@ -5053,6 +5092,7 @@ def handle_shop(task: TriggerTask):
                     )
                 elif cost <= current_credit and task.node_status['shop'] is True:
                     task.log_info(f"德朗商店: 移除卡牌需{cost}信用点，当前{current_credit}，足够，点击移除")
+                    task._shop_remove_pending = True
                     task.click_box(box)
                     task.sleep(1)
                     task.node_status['shop'] = False
@@ -5516,6 +5556,7 @@ def _initial_node_status():
             "copied_card_counts": {}, "pending_copy_card": "",
             "reward_card_counts": {}, "pending_reward_card": "",
             "flash_picked_counts": {},
+            "remove_list_exhausted": False,
             "expedition_succeeded": None, "force_delete_storage_data": False,
             "target_archive_deleted": False}
 
@@ -5586,6 +5627,7 @@ _CHAOS_RUN_STATE_NODE_KEYS = (
     "reward_card_counts",
     "copied_card_counts",
     "flash_picked_counts",
+    "remove_list_exhausted",
     "memory_escape_pending",
 )
 
@@ -5730,6 +5772,7 @@ def reset_all_status(task: TriggerTask):
     task._shop_page_sig = None
     task._in_data_collected_page = False
     task._force_delete_archive_no_engraving = False
+    task._shop_remove_pending = False
     _load_chaos_run_state(task)
 
 
@@ -5798,7 +5841,8 @@ def reset_layer_status(task: TriggerTask):
                 'octopus_weapon_missed': ns.get('octopus_weapon_missed', False),
                 'copied_card_counts': dict(ns.get('copied_card_counts', {}) or {}),
                 'reward_card_counts': dict(ns.get('reward_card_counts', {}) or {}),
-                'flash_picked_counts': dict(ns.get('flash_picked_counts', {}) or {})}
+                'flash_picked_counts': dict(ns.get('flash_picked_counts', {}) or {}),
+                'remove_list_exhausted': ns.get('remove_list_exhausted', False)}
         task.node_status = _initial_node_status()
         task.node_status['pass_final_boss_count'] = keep['pass_final_boss_count']
         task.node_status['total_rounds'] = keep['total_rounds']
@@ -5814,6 +5858,7 @@ def reset_layer_status(task: TriggerTask):
         task.node_status['copied_card_counts'] = keep['copied_card_counts']
         task.node_status['reward_card_counts'] = keep['reward_card_counts']
         task.node_status['flash_picked_counts'] = keep['flash_picked_counts']
+        task.node_status['remove_list_exhausted'] = keep['remove_list_exhausted']
 
 
 def handle_close_button(task: TriggerTask):
