@@ -142,6 +142,26 @@ class TestTextMatching(unittest.TestCase):
             )
         )
 
+    def test_mark_target_cards_in_deck(self):
+        cards = [
+            {"name": "音乐开始", "x": 0.326, "y": 0.300},
+            {"name": "聚光灯", "x": 0.464, "y": 0.300},
+        ]
+        # 图钉位于第2张卡「聚光灯」右上角 (0.464 + 0.08 = 0.544, 0.300 - 0.04 = 0.260)
+        tb = types.SimpleNamespace(x=540, y=255, width=10, height=10)
+        task = types.SimpleNamespace(
+            frame=object(),
+            width=1000,
+            height=1000,
+            box_of_screen=lambda *a: None,
+            find_feature=lambda **kw: [tb],
+            log_info=lambda *a, **kw: None,
+        )
+        matched = utils._mark_target_cards_in_deck(task, cards, page="test")
+        self.assertEqual([c["name"] for c in matched], ["聚光灯"])
+        self.assertFalse(cards[0]["has_target"])
+        self.assertTrue(cards[1]["has_target"])
+
 
 if __name__ == "__main__":
     unittest.main()

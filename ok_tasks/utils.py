@@ -430,6 +430,68 @@ def _match_target_cards(task: TriggerTask, cards):
     return matched
 
 
+def _mark_target_cards_in_deck(
+    task: TriggerTask,
+    cards,
+    region=(0.25, 0.08, 0.96, 0.90),
+    page="",
+):
+    """在牌库网格区域识别图钉(target)标记，并绑定到最近的候选卡牌(card['has_target'])。"""
+    for card in cards or []:
+        card["has_target"] = False
+    if not cards or getattr(task, "frame", None) is None:
+        return []
+
+    deck_box = task.box_of_screen(*region)
+    target_boxes = task.find_feature(
+        feature_name="target",
+        box=deck_box,
+        threshold=0.75,
+    ) or []
+    if not target_boxes and hasattr(task, "get_feature_by_name"):
+        try:
+            feat = task.get_feature_by_name("target")
+            mat = getattr(feat, "mat", None)
+            if mat is not None and mat.size > 0:
+                for scale in (0.67, 0.75, 0.85):
+                    w = max(4, int(round(mat.shape[1] * scale)))
+                    h = max(4, int(round(mat.shape[0] * scale)))
+                    scaled = cv2.resize(mat, (w, h), interpolation=cv2.INTER_AREA)
+                    hits = task.find_feature(
+                        template=scaled,
+                        box=deck_box,
+                        threshold=0.75,
+                    ) or []
+                    if hits:
+                        target_boxes.extend(hits)
+                        break
+        except Exception:
+            pass
+
+    matched_cards = []
+    prefix = f"{page}: " if page else ""
+    for tb in target_boxes:
+        tx = (tb.x + tb.width / 2) / task.width
+        ty = (tb.y + tb.height / 2) / task.height
+        candidates = [
+            card for card in cards
+            if card["x"] - 0.02 <= tx <= card["x"] + 0.13
+            and card["y"] - 0.10 <= ty <= card["y"] + 0.06
+        ]
+        if not candidates:
+            continue
+        nearest = min(
+            candidates,
+            key=lambda c: (tx - (c["x"] + 0.08)) ** 2 + (ty - (c["y"] - 0.04)) ** 2,
+        )
+        nearest["has_target"] = True
+        matched_cards.append(nearest)
+        task.log_info(
+            f"{prefix}检测到牌库图钉(target)标记卡牌「{nearest['name']}」({tx:.3f}, {ty:.3f})"
+        )
+    return matched_cards
+
+
 def _find_confirm_box(task: TriggerTask):
     """查找通用底部确认按钮 box。"""
     confirm_region = (0.267, 0.867, 0.991, 0.979)
@@ -1691,7 +1753,10 @@ def select_card(task: TriggerTask, card_names, count=1, action=""):
         task.all_texts = _simplify_texts(task.ocr())
         cards = recognize_cards_in_deck(task, page=page)
         _calibrate_flash_counts_from_deck(task, cards, flash_priority)
-        return filter_flash_priority_cards(cards)
+        filtered = filter_flash_priority_cards(cards)
+        if action in ("灵光", "闪光") and filtered:
+            _mark_target_cards_in_deck(task, filtered, page=page)
+        return filtered
 
     def click_cards(cards, predicate, reason):
         nonlocal selected
@@ -1710,7 +1775,7 @@ def select_card(task: TriggerTask, card_names, count=1, action=""):
             clicked = True
         return clicked
 
-    def click_priority_cards(cards):
+    def click_priority_cards(cards, only_target=False):
         nonlocal selected
         clicked = False
         for target in card_names:
@@ -1724,11 +1789,14 @@ def select_card(task: TriggerTask, card_names, count=1, action=""):
                     break
                 if card["selected"]:
                     continue
+                if only_target and not card.get("has_target"):
+                    continue
                 card_name = card["name"].strip()
                 if not _card_name_matches_config(target, card_name):
                     continue
+                reason_prefix = "优先命中图钉(target)与优先级" if only_target else "命中优先级"
                 task.log_info(
-                    f"{page}: 命中优先级「{target}」，点击目标卡牌「{card['name']}」"
+                    f"{page}: {reason_prefix}「{target}」，点击目标卡牌「{card['name']}」"
                 )
                 _move_and_click(task, card["x"], card["y"])
                 task.sleep(0.3)
@@ -1821,6 +1889,11 @@ def select_card(task: TriggerTask, card_names, count=1, action=""):
         if selected >= count:
             task.log_info(f"{page}: 已选中{selected}/{count}张卡牌")
             return True
+        if action in ("灵光", "闪光"):
+            click_priority_cards(cards, only_target=True)
+            if selected >= count:
+                task.log_info(f"{page}: 已选中{selected}/{count}张卡牌")
+                return True
         click_priority_cards(cards)
         if selected >= count:
             task.log_info(f"{page}: 已选中{selected}/{count}张卡牌")
