@@ -1458,6 +1458,114 @@ def _scroll_card_page(task: TriggerTask, x, y, amount, page, distance=0.25):
         task.sleep(0.5)
 
 
+def _normalize_flash_priority_list(flash_priority) -> list[str]:
+    """标准化闪光优先级配置列表，去除空白字符并过滤空项。"""
+    normalized = []
+    for keyword in flash_priority or []:
+        if not isinstance(keyword, str):
+            continue
+        cleaned = re.sub(r"\s+", "", keyword)
+        if cleaned:
+            normalized.append(cleaned)
+    return normalized
+
+
+def _flash_entries_for_card(card_name: str, flash_priority) -> list[str]:
+    """返回闪光优先级中对应指定卡牌名称的条目列表。"""
+    norm_name = _normalize_match_text(card_name)
+    if not norm_name:
+        return []
+    matched = []
+    for entry in _normalize_flash_priority_list(flash_priority):
+        norm_entry = _normalize_match_text(entry)
+        if not norm_entry:
+            continue
+        if norm_entry.startswith(norm_name) or is_subsequence(norm_name, norm_entry):
+            matched.append(entry)
+    return matched
+
+
+def _card_has_unfulfilled_flash_quota(task: TriggerTask, card_name: str, flash_priority) -> bool:
+    """判断多条目闪光卡牌是否仍有未满足的配额（单条目卡牌始终返回 False）。"""
+    entries = _flash_entries_for_card(card_name, flash_priority)
+    if len(entries) < 2:
+        return False
+    ns = getattr(task, "node_status", None)
+    picked_counts = (ns.get("flash_picked_counts", {}) if isinstance(ns, dict) else {}) or {}
+    quota_map: dict[str, int] = {}
+    for entry in entries:
+        quota_map[entry] = quota_map.get(entry, 0) + 1
+    return any(picked_counts.get(entry, 0) < quota for entry, quota in quota_map.items())
+
+
+def _is_flash_entry_available_for_card(
+    task: TriggerTask, card_name: str, entry: str, flash_priority
+) -> bool:
+    """判断指定闪光条目对当前卡牌是否可选；仅当该卡配置了 >=2 条目时启用配额限制。"""
+    entries = _flash_entries_for_card(card_name, flash_priority)
+    if len(entries) < 2:
+        return True
+    cleaned_entry = re.sub(r"\s+", "", entry) if isinstance(entry, str) else ""
+    total_quota = sum(1 for item in entries if item == cleaned_entry)
+    if total_quota <= 0:
+        return True
+    ns = getattr(task, "node_status", None)
+    picked_counts = (ns.get("flash_picked_counts", {}) if isinstance(ns, dict) else {}) or {}
+    return picked_counts.get(cleaned_entry, 0) < total_quota
+
+
+def _record_flash_picked(task: TriggerTask, card_name: str, entry: str, flash_priority) -> bool:
+    """确认点击闪光卡牌后记录配额计数（仅多条目卡牌计数并持久化）。"""
+    entries = _flash_entries_for_card(card_name, flash_priority)
+    if len(entries) < 2:
+        return False
+    cleaned_entry = re.sub(r"\s+", "", entry) if isinstance(entry, str) else ""
+    if not cleaned_entry:
+        return False
+    ns = getattr(task, "node_status", None)
+    if not isinstance(ns, dict):
+        return False
+    counts = ns.setdefault("flash_picked_counts", {})
+    counts[cleaned_entry] = counts.get(cleaned_entry, 0) + 1
+    _save_chaos_run_state(task)
+    return True
+
+
+def _calibrate_flash_counts_from_deck(task: TriggerTask, cards: list[dict], flash_priority) -> bool:
+    """利用牌库识别结果校准多条目卡牌的闪光已命中计数（兼容局内启动）。"""
+    normalized_priority = _normalize_flash_priority_list(flash_priority)
+    if not normalized_priority or not cards:
+        return False
+    ns = getattr(task, "node_status", None)
+    if not isinstance(ns, dict):
+        return False
+    deck_counts: dict[str, int] = {}
+    for card in cards:
+        card_name = card.get("name", "")
+        if len(_flash_entries_for_card(card_name, normalized_priority)) < 2:
+            continue
+        combined_text = f"{card_name}：:{card.get('description', '')}"
+        matched_entry = next(
+            (entry for entry in normalized_priority if is_subsequence(entry, combined_text)),
+            None,
+        )
+        if matched_entry:
+            deck_counts[matched_entry] = deck_counts.get(matched_entry, 0) + 1
+    if not deck_counts:
+        return False
+    counts = ns.setdefault("flash_picked_counts", {})
+    updated = False
+    for entry, deck_count in deck_counts.items():
+        prev = counts.get(entry, 0)
+        if deck_count > prev:
+            counts[entry] = deck_count
+            updated = True
+    if updated:
+        _save_chaos_run_state(task)
+        task.log_info(f"牌库校准闪光配额计数: {counts}")
+    return updated
+
+
 def select_card(task: TriggerTask, card_names, count=1, action=""):
     """使用卡组特征识别选择卡牌，支持滚动查找、基础牌移除和兜底选择。"""
     selected = 0
@@ -1510,12 +1618,20 @@ def select_card(task: TriggerTask, card_names, count=1, action=""):
                 )
                 meditation_state = _member_deck_state(task).get("冥想", {})
                 if isinstance(meditation_state, dict):
+                    has_remaining_quota = _card_has_unfulfilled_flash_quota(
+                        task, card.get('name', ''), flash_priority
+                    )
                     for configured_name in _matching_meditation_card_names(task, [card]):
                         if meditation_state.get(configured_name) is True:
-                            meditation_state[configured_name] = False
-                            task.log_info(
-                                f"{page}: 冥想卡牌「{configured_name}」已符合闪光优先级，状态更新为无需冥想"
-                            )
+                            if has_remaining_quota:
+                                task.log_info(
+                                    f"{page}: 冥想卡牌「{configured_name}」仍有未完成的闪光优先级配额，暂不关闭冥想"
+                                )
+                            else:
+                                meditation_state[configured_name] = False
+                                task.log_info(
+                                    f"{page}: 冥想卡牌「{configured_name}」已符合闪光优先级，状态更新为无需冥想"
+                                )
                 continue
             filtered_cards.append(card)
         return filtered_cards
@@ -1523,6 +1639,7 @@ def select_card(task: TriggerTask, card_names, count=1, action=""):
     def refresh_cards():
         task.all_texts = _simplify_texts(task.ocr())
         cards = recognize_cards_in_deck(task, page=page)
+        _calibrate_flash_counts_from_deck(task, cards, flash_priority)
         return filter_flash_priority_cards(cards)
 
     def click_cards(cards, predicate, reason):
@@ -5205,16 +5322,11 @@ def handle_view_original(task: TriggerTask):
     ):
         return False
 
-    flash_priority = []
-    for keyword in _get_card_list(task, '闪光优先级'):
-        if not isinstance(keyword, str):
-            continue
-        normalized_keyword = re.sub(r"\s+", "", keyword)
-        if normalized_keyword:
-            flash_priority.append(normalized_keyword)
+    flash_priority = _normalize_flash_priority_list(_get_card_list(task, '闪光优先级'))
 
     cards = []
     chosen_card = None
+    chosen_keyword = None
     # 闪光特效刚弹出时卡面文字可能被白光遮挡（如“明灭剑”漏识别成“灭剑”），等待并重试检测
     for attempt in range(3):
         if attempt > 0:
@@ -5226,11 +5338,16 @@ def handle_view_original(task: TriggerTask):
 
         for desc_keyword in flash_priority:
             for card in cards:
+                if not _is_flash_entry_available_for_card(
+                    task, card['name'], desc_keyword, flash_priority
+                ):
+                    continue
                 if is_subsequence(
                     desc_keyword,
                     card['name'] + "：:" + card['description'],
                 ):
                     chosen_card = card
+                    chosen_keyword = desc_keyword
                     task.log_info(f"优先选择「{card['name']}」({desc_keyword})")
                     if (
                         _get_config_value(task, "首层刷特定闪光", False) is True
@@ -5256,17 +5373,34 @@ def handle_view_original(task: TriggerTask):
     if not cards:
         return False
 
+    if chosen_card and chosen_keyword:
+        if _record_flash_picked(task, chosen_card['name'], chosen_keyword, flash_priority):
+            task.log_info(
+                f"已记录闪光配额「{chosen_keyword}」，当前计数="
+                f"{task.node_status.get('flash_picked_counts', {})}"
+            )
+
     target_boxes, target_click_positions = find_target_card(task)
     matched_meditation_cards = _matching_meditation_card_names(task, cards)
     if matched_meditation_cards:
         meditation_state = _member_deck_state(task)["冥想"]
         meditation_completed = chosen_card is None and not target_boxes
         for configured_name in matched_meditation_cards:
-            meditation_state[configured_name] = meditation_completed
-            task.log_info(
-                f"冥想卡牌「{configured_name}」状态更新为"
-                f"{'待冥想' if meditation_completed else '无需冥想'}"
-            )
+            if (
+                not meditation_completed
+                and chosen_card
+                and _card_has_unfulfilled_flash_quota(task, chosen_card['name'], flash_priority)
+            ):
+                meditation_state[configured_name] = True
+                task.log_info(
+                    f"冥想卡牌「{configured_name}」仍有未完成的闪光优先级配额，保持待冥想状态"
+                )
+            else:
+                meditation_state[configured_name] = meditation_completed
+                task.log_info(
+                    f"冥想卡牌「{configured_name}」状态更新为"
+                    f"{'待冥想' if meditation_completed else '无需冥想'}"
+                )
         _save_chaos_run_state(task)
 
     if chosen_card is None and target_boxes:
@@ -5379,6 +5513,7 @@ def _initial_node_status():
             "octopus_weapon_missed": False,
             "copied_card_counts": {}, "pending_copy_card": "",
             "reward_card_counts": {}, "pending_reward_card": "",
+            "flash_picked_counts": {},
             "expedition_succeeded": None, "force_delete_storage_data": False,
             "target_archive_deleted": False}
 
@@ -5448,6 +5583,7 @@ _CHAOS_RUN_STATE_NODE_KEYS = (
     "neutral_card_count",
     "reward_card_counts",
     "copied_card_counts",
+    "flash_picked_counts",
     "memory_escape_pending",
 )
 
@@ -5659,7 +5795,8 @@ def reset_layer_status(task: TriggerTask):
                 'first_checkpoint_checked': ns.get('first_checkpoint_checked', False),
                 'octopus_weapon_missed': ns.get('octopus_weapon_missed', False),
                 'copied_card_counts': dict(ns.get('copied_card_counts', {}) or {}),
-                'reward_card_counts': dict(ns.get('reward_card_counts', {}) or {})}
+                'reward_card_counts': dict(ns.get('reward_card_counts', {}) or {}),
+                'flash_picked_counts': dict(ns.get('flash_picked_counts', {}) or {})}
         task.node_status = _initial_node_status()
         task.node_status['pass_final_boss_count'] = keep['pass_final_boss_count']
         task.node_status['total_rounds'] = keep['total_rounds']
@@ -5674,6 +5811,7 @@ def reset_layer_status(task: TriggerTask):
         task.node_status['octopus_weapon_missed'] = keep['octopus_weapon_missed']
         task.node_status['copied_card_counts'] = keep['copied_card_counts']
         task.node_status['reward_card_counts'] = keep['reward_card_counts']
+        task.node_status['flash_picked_counts'] = keep['flash_picked_counts']
 
 
 def handle_close_button(task: TriggerTask):

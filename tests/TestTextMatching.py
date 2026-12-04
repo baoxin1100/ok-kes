@@ -71,6 +71,55 @@ class TestTextMatching(unittest.TestCase):
             ["不安", "损失", "疾病"],
         )
 
+    def test_flash_priority_quota_and_deck_calibration(self):
+        flash_priority = ["明灭剑+1", "明灭剑-爆伤", "拔刀"]
+        task = types.SimpleNamespace(
+            node_status={"flash_picked_counts": {}},
+            log_info=lambda *a, **kw: None,
+        )
+
+        # 多条目卡牌启用配额，单条目卡牌不启用配额
+        self.assertEqual(
+            utils._flash_entries_for_card("明灭剑", flash_priority),
+            ["明灭剑+1", "明灭剑-爆伤"],
+        )
+        self.assertEqual(utils._flash_entries_for_card("拔刀", flash_priority), ["拔刀"])
+
+        self.assertTrue(
+            utils._is_flash_entry_available_for_card(task, "明灭剑", "明灭剑+1", flash_priority)
+        )
+        self.assertTrue(
+            utils._record_flash_picked(task, "明灭剑", "明灭剑+1", flash_priority)
+        )
+        self.assertEqual(task.node_status["flash_picked_counts"], {"明灭剑+1": 1})
+
+        # 第一次选中 明灭剑+1 后，明灭剑+1 不可再选，明灭剑-爆伤 仍可选，且仍有未完成配额
+        self.assertFalse(
+            utils._is_flash_entry_available_for_card(task, "明灭剑", "明灭剑+1", flash_priority)
+        )
+        self.assertTrue(
+            utils._is_flash_entry_available_for_card(task, "明灭剑", "明灭剑-爆伤", flash_priority)
+        )
+        self.assertTrue(utils._card_has_unfulfilled_flash_quota(task, "明灭剑", flash_priority))
+
+        # 牌库校准：用 max(已记录, 牌库实际张数) 更新，忽略单条目卡牌
+        deck_cards = [
+            {"name": "明灭剑", "description": "+1 攻击力"},
+            {"name": "明灭剑", "description": "-爆伤提升"},
+            {"name": "拔刀", "description": "伤害提升"},
+        ]
+        self.assertTrue(utils._calibrate_flash_counts_from_deck(task, deck_cards, flash_priority))
+        self.assertEqual(
+            task.node_status["flash_picked_counts"],
+            {"明灭剑+1": 1, "明灭剑-爆伤": 1},
+        )
+        self.assertFalse(utils._card_has_unfulfilled_flash_quota(task, "明灭剑", flash_priority))
+
+        # 单条目卡牌不计数且可无限重复命中
+        self.assertFalse(utils._record_flash_picked(task, "拔刀", "拔刀", flash_priority))
+        self.assertTrue(utils._is_flash_entry_available_for_card(task, "拔刀", "拔刀", flash_priority))
+        self.assertFalse(utils._card_has_unfulfilled_flash_quota(task, "拔刀", flash_priority))
+
 
 if __name__ == "__main__":
     unittest.main()
