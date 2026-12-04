@@ -1234,7 +1234,7 @@ def _mark_selected_card_by_gold_border(
     task: TriggerTask,
     cards,
     page="",
-    threshold=0.25,
+    threshold=0.20,
 ):
     """计算卡牌的金黄色边框得分，并在卡牌信息中写入选中状态。"""
     for card in cards:
@@ -1300,7 +1300,11 @@ def _mark_selected_card_by_gold_border(
 
     prefix = f"{page}: " if page else ""
     for score, strong_edge_count, card in scored_cards:
-        if score >= threshold and strong_edge_count == 2:
+        if (
+            score >= threshold
+            and strong_edge_count == 2
+            and card["gold_border_edges"]["上"] >= 0.08
+        ):
             card["selected"] = True
 
     for card in cards:
@@ -1728,7 +1732,12 @@ def select_card(task: TriggerTask, card_names, count=1, action=""):
     def sync_visible_selected(cards):
         nonlocal selected
         if selected == 0:
-            selected = min(count, sum(card["selected"] for card in cards))
+            pre_selected = min(count, sum(card["selected"] for card in cards))
+            if pre_selected > 0:
+                selected = pre_selected
+                task.log_info(
+                    f"{page}: 检测到画面已有{selected}/{count}张已选中卡牌，纳入已选计数"
+                )
 
     def find_action_button():
         if not action:
@@ -1799,6 +1808,7 @@ def select_card(task: TriggerTask, card_names, count=1, action=""):
                 continue
             task.log_info(f"{page}: 向下滚动后未识别到卡牌或操作按钮，终止选卡")
             return False
+        sync_visible_selected(cards)
 
     if action == "移除" and selected < count:
         bottom_to_top_cards = sorted(
