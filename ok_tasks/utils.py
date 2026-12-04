@@ -62,6 +62,44 @@ def _text_matches_reward_keyword(keyword, card_name) -> bool:
     )
 
 
+def _card_name_matches_config(configured_name, recognized_name) -> bool:
+    """牌库选卡名称匹配：支持简称包含全称，截断漏字时要求长度>=2且最多缺1字。"""
+    norm_target = _normalize_match_text(configured_name)
+    norm_card = _normalize_match_text(recognized_name)
+    if not norm_target or not norm_card:
+        return False
+    if norm_target in norm_card:
+        return True
+    if norm_card in norm_target:
+        return len(norm_card) >= 2 and (len(norm_target) - len(norm_card)) <= 1
+    return False
+
+
+def _card_matches_flash_priority_entry(
+    card_name: str, card_desc: str, entry: str, card_names=None
+) -> bool:
+    """判断牌库卡牌是否命中闪光优先级条目（兼容卡名截断缺1字但描述完整）。"""
+    cleaned_entry = entry.strip() if isinstance(entry, str) else ""
+    if not cleaned_entry:
+        return False
+    combined_text = f"{card_name}：:{card_desc}"
+    if is_subsequence(cleaned_entry, combined_text):
+        return True
+    norm_entry = _normalize_match_text(cleaned_entry)
+    for cfg_name in card_names or []:
+        if not isinstance(cfg_name, str) or not cfg_name.strip():
+            continue
+        if not _card_name_matches_config(cfg_name, card_name):
+            continue
+        norm_cfg = _normalize_match_text(cfg_name)
+        if not norm_cfg or not norm_entry.startswith(norm_cfg):
+            continue
+        desc_suffix = norm_entry[len(norm_cfg):]
+        if not desc_suffix or is_subsequence(desc_suffix, card_desc):
+            return True
+    return False
+
+
 def _edit_distance(s1, s2, max_dist=1):
     """计算两个字符串的编辑距离是否 <= max_dist。"""
     if abs(len(s1) - len(s2)) > max_dist:
@@ -1609,14 +1647,18 @@ def select_card(task: TriggerTask, card_names, count=1, action=""):
 
         filtered_cards = []
         for card in cards:
-            combined_text = f"{card['name']}：:{card['description']}"
             matched_keyword = next(
                 (
                     keyword.strip()
                     for keyword in flash_priority
                     if isinstance(keyword, str)
                     and keyword.strip()
-                    and is_subsequence(keyword.strip(), combined_text)
+                    and _card_matches_flash_priority_entry(
+                        card.get("name", ""),
+                        card.get("description", ""),
+                        keyword,
+                        card_names=card_names,
+                    )
                 ),
                 None,
             )
@@ -1683,7 +1725,7 @@ def select_card(task: TriggerTask, card_names, count=1, action=""):
                 if card["selected"]:
                     continue
                 card_name = card["name"].strip()
-                if not _text_matches_bidirectional(target, card_name):
+                if not _card_name_matches_config(target, card_name):
                     continue
                 task.log_info(
                     f"{page}: 命中优先级「{target}」，点击目标卡牌「{card['name']}」"

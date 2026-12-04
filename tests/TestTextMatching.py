@@ -120,6 +120,28 @@ class TestTextMatching(unittest.TestCase):
         self.assertTrue(utils._is_flash_entry_available_for_card(task, "拔刀", "拔刀", flash_priority))
         self.assertFalse(utils._card_has_unfulfilled_flash_quota(task, "拔刀", flash_priority))
 
+    def test_truncated_card_name_matching_and_flash_exclusion(self):
+        # 简称包含全称正常命中
+        self.assertTrue(utils._card_name_matches_config("Call", "Call & Response"))
+        # 截断单字或残缺超过1字严禁命中
+        self.assertFalse(utils._card_name_matches_config("聚光灯", "聚"))
+        self.assertFalse(utils._card_name_matches_config("一缕光芒", "一缕"))
+        # 截断缺1字且长度>=2允许命中
+        self.assertTrue(utils._card_name_matches_config("聚光灯", "聚光"))
+        self.assertTrue(utils._card_name_matches_config("一缕光芒", "一缕光"))
+
+        # 闪光排除：卡名截断缺1字但描述词条完整时同样命中排除
+        self.assertTrue(
+            utils._card_matches_flash_priority_entry(
+                "聚光", "上方触发额外攻击", "聚光灯上方", card_names=["聚光灯"]
+            )
+        )
+        self.assertFalse(
+            utils._card_matches_flash_priority_entry(
+                "聚", "上方触发额外攻击", "聚光灯上方", card_names=["聚光灯"]
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
