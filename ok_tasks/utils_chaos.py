@@ -562,8 +562,10 @@ def handle_season_chaos_initial_page(task: TriggerTask):
         and observe_region[1] <= (box.y + box.height / 2) / task.height <= observe_region[3]
         and "再次观测" in box.name
     ] or observe_boxes
+    task._last_change_time = time.time()
     task.click_box(observe_boxes[0])
     task.sleep(1)
+    task._last_change_time = time.time()
     return True
 
 
@@ -612,8 +614,10 @@ def handle_zero_system_initial_page(task: TriggerTask):
 
     if data_value_level is None or data_value_level < required_level:
         task.log_info("存储数据保存上限未达要求，点击进入重新合成")
+    task._last_change_time = time.time()
     _move_and_click(task, 0.968, 0.153)
     task.sleep(1)
+    task._last_change_time = time.time()
     return True
 
 
@@ -1050,11 +1054,13 @@ def handle_discovery_select(task: TriggerTask):
         return False
 
     task.log_info(f"检测到获得法典页面，标题区域文本=「{title_text}」")
+    task._last_change_time = time.time()
     confirm_box = _find_craft_button_in_region(task, (0.74, 0.88, 0.97, 0.97), "确认")
     if confirm_box and is_button_active(task, confirm_box):
         task.log_info("获得法典页面：确认按钮已激活（蓝），点击确认")
         task.click_box(confirm_box)
         task.sleep(1)
+        task._last_change_time = time.time()
         return True
 
     required_level = int(
@@ -1124,6 +1130,7 @@ def handle_discovery_select(task: TriggerTask):
             task.log_info("获得法典页面：确认按钮已激活，点击确认")
             task.click_box(confirm_box)
             task.sleep(1)
+        task._last_change_time = time.time()
         return True
 
     # 3张均不满足：检查底部是否有合成按钮（情况A）或仅确认按钮（情况B）
@@ -1134,11 +1141,13 @@ def handle_discovery_select(task: TriggerTask):
             task.log_info("3张候选法典均不满足要求，点击「卡厄思合成」重新三选一")
             task.click_box(chaos_craft_box)
             task.sleep(1.5)
+            task._last_change_time = time.time()
             return True
         if normal_craft_box and is_button_active(task, normal_craft_box):
             task.log_info("卡厄思合成不可用，改点「一般合成」重新三选一")
             task.click_box(normal_craft_box)
             task.sleep(1.5)
+            task._last_change_time = time.time()
             return True
         task.log_info("卡厄思合成与一般合成均不可用（货币不足），兜底选择最佳非神卡厄思法典")
 
@@ -1155,6 +1164,7 @@ def handle_discovery_select(task: TriggerTask):
     )
     _move_and_click(task, click_x, click_y)
     task.sleep(0.6)
+    task._last_change_time = time.time()
     return True
 
 
