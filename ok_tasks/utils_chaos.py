@@ -789,6 +789,27 @@ def _extract_archive_popup_equipment(task: TriggerTask, slot: int, base_x: float
     return resolved_name, quality
 
 
+def _is_archive_slot_empty(task: TriggerTask, slot_roi) -> bool:
+    """判断战斗员界面指定装备槽位是否为空槽（纯暗灰无彩色边框/图标）。"""
+    frame = getattr(task, "frame", None)
+    if frame is None or not getattr(task, "width", 0) or not getattr(task, "height", 0):
+        return False
+    x1 = max(0, min(task.width - 1, int(slot_roi[0] * task.width)))
+    y1 = max(0, min(task.height - 1, int(slot_roi[1] * task.height)))
+    x2 = max(x1 + 1, min(task.width, int(slot_roi[2] * task.width)))
+    y2 = max(y1 + 1, min(task.height, int(slot_roi[3] * task.height)))
+    roi = frame[y1:y2, x1:x2, :3]
+    if roi.size == 0:
+        return False
+    mean_bgr = roi.mean(axis=(0, 1))
+    channel_diff = max(
+        abs(float(mean_bgr[0]) - float(mean_bgr[2])),
+        abs(float(mean_bgr[1]) - float(mean_bgr[2])),
+    )
+    max_pixel = int(roi.max())
+    return float(mean_bgr.mean()) < 40.0 and max_pixel < 115 and channel_diff < 12.0
+
+
 def _sync_target_member_engraving_from_archive(task: TriggerTask, member_index: int):
     """在战斗员信息页面同步目标主战员当前已装备的装备名称、品质及刻印词条。"""
     equipment = _equipment_state(task)
@@ -801,6 +822,12 @@ def _sync_target_member_engraving_from_archive(task: TriggerTask, member_index: 
         slot_eng_type, slot_score, _ = _detect_engraving_icon(
             task, slot_roi, base_scales=(0.55, 0.60, 0.65), threshold=0.75
         )
+        if not slot_eng_type and _is_archive_slot_empty(task, slot_roi):
+            equipment["names"][slot] = ""
+            equipment["qualities"][slot] = ""
+            equipment["descriptions"][slot] = ""
+            equipment["engravings"][slot] = {"type": "", "text": "", "rank": None}
+            continue
         _move_and_click(task, base_x + 0.040, 0.895)
         task.sleep(0.8)
         task.next_frame()
