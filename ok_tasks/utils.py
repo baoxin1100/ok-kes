@@ -4507,8 +4507,9 @@ def handle_event_task(task: TriggerTask):
     ]
     chosen = None
     for keyword in priority:
+        variants = _equipment_name_variants(keyword) or [keyword]
         for t in tasks_info:
-            if is_subsequence(keyword, t['description']):
+            if any(is_subsequence(variant, t['description']) for variant in variants):
                 chosen = t
                 task.log_info(f"优先选择「{keyword}」-> 描述: {t['description']}")
                 break
