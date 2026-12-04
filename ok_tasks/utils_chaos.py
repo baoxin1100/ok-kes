@@ -790,24 +790,28 @@ def _extract_archive_popup_equipment(task: TriggerTask, slot: int, base_x: float
 
 
 def _is_archive_slot_empty(task: TriggerTask, slot_roi) -> bool:
-    """判断战斗员界面指定装备槽位是否为空槽（纯暗灰无彩色边框/图标）。"""
+    """判断战斗员界面指定装备槽位是否为空槽（向内收缩避开外框，按均值亮度与色彩差异判定）。"""
     frame = getattr(task, "frame", None)
     if frame is None or not getattr(task, "width", 0) or not getattr(task, "height", 0):
         return False
-    x1 = max(0, min(task.width - 1, int(slot_roi[0] * task.width)))
-    y1 = max(0, min(task.height - 1, int(slot_roi[1] * task.height)))
-    x2 = max(x1 + 1, min(task.width, int(slot_roi[2] * task.width)))
-    y2 = max(y1 + 1, min(task.height, int(slot_roi[3] * task.height)))
+    x1_rel = slot_roi[0] + 0.010
+    x2_rel = slot_roi[2] - 0.010
+    y1_rel = max(slot_roi[1], 0.850)
+    y2_rel = min(slot_roi[3], 0.915)
+    x1 = max(0, min(task.width - 1, int(x1_rel * task.width)))
+    y1 = max(0, min(task.height - 1, int(y1_rel * task.height)))
+    x2 = max(x1 + 1, min(task.width, int(x2_rel * task.width)))
+    y2 = max(y1 + 1, min(task.height, int(y2_rel * task.height)))
     roi = frame[y1:y2, x1:x2, :3]
     if roi.size == 0:
         return False
     mean_bgr = roi.mean(axis=(0, 1))
-    channel_diff = max(
-        abs(float(mean_bgr[0]) - float(mean_bgr[2])),
-        abs(float(mean_bgr[1]) - float(mean_bgr[2])),
-    )
-    max_pixel = int(roi.max())
-    return float(mean_bgr.mean()) < 40.0 and max_pixel < 115 and channel_diff < 12.0
+    mean_val = float(mean_bgr.mean())
+    channel_diff = float(mean_bgr.max() - mean_bgr.min())
+    is_empty = mean_val < 42.0 and channel_diff < 12.0
+    if not is_empty:
+        task.log_info(f"装备槽位非空检测: mean={mean_val:.1f}, channel_diff={channel_diff:.1f}")
+    return is_empty
 
 
 def _sync_target_member_engraving_from_archive(task: TriggerTask, member_index: int):
