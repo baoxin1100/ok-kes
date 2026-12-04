@@ -59,6 +59,7 @@ class TestTextMatching(unittest.TestCase):
         self.assertEqual(bl, ["不安", "坏疽", "疾病"])
         self.assertEqual(utils_chaos._match_blacklisted_affix("【壞疽3】回合開始時HP減少3%", bl), "坏疽")
         self.assertEqual(utils_chaos._match_blacklisted_affix("【不安1】在安全區域無法休息", bl), "不安")
+        self.assertEqual(utils_chaos._match_blacklisted_affix("【精英3】新增6個精英區域", ["精英精英"]), "精英精英")
         self.assertIsNone(utils_chaos._match_blacklisted_affix("【暴君3】怪物攻击力增加30%", bl))
 
         task_str = types.SimpleNamespace(

@@ -408,11 +408,11 @@ def _get_chaos_affix_blacklist(task: TriggerTask):
 
 
 def _match_blacklisted_affix(text: str, blacklist):
-    """检查文本是否命中任意拉黑卡厄思词条（兼容简繁、空格与大小写），命中返回关键字，否则返回 None。"""
+    """检查文本是否命中任意拉黑卡厄思词条（按字符顺序子序列匹配，兼容简繁、空格与大小写），命中返回关键字，否则返回 None。"""
     if not text or not blacklist:
         return None
     for kw in blacklist:
-        if _text_contains(kw, text):
+        if is_subsequence(kw, text):
             return kw
     return None
 
