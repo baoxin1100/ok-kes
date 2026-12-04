@@ -340,7 +340,10 @@ def _get_current_hp_percent(task: TriggerTask):
     if max_hp <= 0:
         return False
     hp_percent = int(current_hp * 100 / max_hp)
-    task.log_info(f"当前生命值: {current_hp}/{max_hp} = {hp_percent}%")
+    hp_log = f"当前生命值: {current_hp}/{max_hp} = {hp_percent}%"
+    if getattr(task, "_last_logged_hp", None) != hp_log:
+        task._last_logged_hp = hp_log
+        task.log_info(hp_log)
     return hp_percent
 
 
@@ -2174,7 +2177,6 @@ def log_node_status(task: TriggerTask):
             task.info_set("当前胜率", f"{ns['success_rounds']}/{total} ({ns['success_rounds']*100//total}%)")
         else:
             task.info_set("当前胜率",f"{ns['success_rounds']}/{total} NaN")
-        task.log_info("")
     return False
 
 

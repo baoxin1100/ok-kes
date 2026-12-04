@@ -1083,9 +1083,10 @@ def handle_battle_auto_check(task: TriggerTask):
         {'r': (255, 255), 'g': (255, 255), 'b': (255, 255)},
         box=auto_box
     )
-    task.log_info(f"自动战斗按钮区域白色占比: {white_ratio:.2%}")
+    if hasattr(task, "log_debug"):
+        task.log_debug(f"自动战斗按钮区域白色占比: {white_ratio:.2%}")
     if white_ratio > 0.02:
-        task.log_info("自动战斗处于关闭状态，点击开启")
+        task.log_info(f"自动战斗处于关闭状态（白色占比: {white_ratio:.2%}），点击开启")
         _move_and_click(task, 0.880, 0.056)
         task.sleep(0.5)
 
