@@ -417,6 +417,18 @@ def _match_blacklisted_affix(text: str, blacklist):
     return None
 
 
+def _scroll_affix_region(task: TriggerTask, x: float, start_y: float, end_y: float, scroll_amount: int = -5):
+    """在法典词条区域向下滚动（ADB 使用慢速带停顿上滑，PC 端使用滚轮）。"""
+    if task.is_adb():
+        task.swipe_relative(x, start_y, x, end_y, duration=0.9, settle_time=0.6)
+        task.sleep(0.5)
+    else:
+        cy = (start_y + end_y) / 2
+        task.move_relative(x, cy)
+        task.scroll_relative(x, cy, scroll_amount)
+        task.sleep(0.4)
+
+
 def _get_season_chaos_currency(task: TriggerTask):
     """读取赛季卡厄思初始页面右上角的赛季货币数量（忽略左侧形如4/4的入场券）。"""
     candidates = []
@@ -496,8 +508,7 @@ def handle_season_chaos_initial_page(task: TriggerTask):
         if blacklist:
             blacklisted_kw = _match_blacklisted_affix(combined_affix_text, blacklist)
             if not blacklisted_kw:
-                task.swipe_relative(0.83, 0.68, 0.83, 0.50, duration=0.35)
-                task.sleep(0.35)
+                _scroll_affix_region(task, 0.83, 0.72, 0.45, scroll_amount=-5)
                 task.next_frame()
                 task.all_texts = _simplify_texts(task.ocr())
                 scrolled_text = _get_region_text(task, (0.684, 0.308, 0.982, 0.754))
@@ -588,14 +599,6 @@ def handle_zero_system_initial_page(task: TriggerTask):
         _get_config_value(task, "存储数据保存上限大于多少", 120)
     )
     blacklist = _get_chaos_affix_blacklist(task)
-    combined_affix_text = value_text
-    if blacklist:
-        task.swipe_relative(0.83, 0.80, 0.83, 0.56, duration=0.35)
-        task.sleep(0.4)
-        task.next_frame()
-        task.all_texts = _simplify_texts(task.ocr())
-        scrolled_text = _get_region_text(task, (0.685, 0.317, 0.980, 0.860))
-        combined_affix_text = f"{value_text}\n{scrolled_text}"
 
     data_value_level = None
     if value_match:
@@ -605,7 +608,18 @@ def handle_zero_system_initial_page(task: TriggerTask):
             f"要求大于等于{required_level}"
         )
         if data_value_level >= required_level:
-            hit_kw = _match_blacklisted_affix(combined_affix_text, blacklist)
+            hit_kw = _match_blacklisted_affix(value_text, blacklist) if blacklist else None
+            if not hit_kw and blacklist:
+                prev_scrolled = value_text
+                for _ in range(2):
+                    _scroll_affix_region(task, 0.83, 0.80, 0.45, scroll_amount=-5)
+                    task.next_frame()
+                    task.all_texts = _simplify_texts(task.ocr())
+                    scrolled_text = _get_region_text(task, (0.685, 0.317, 0.980, 0.860))
+                    hit_kw = _match_blacklisted_affix(scrolled_text, blacklist)
+                    if hit_kw or scrolled_text == prev_scrolled:
+                        break
+                    prev_scrolled = scrolled_text
             if not hit_kw:
                 return False
             task.log_info(f"零号系统当前法典词条命中黑名单「{hit_kw}」，点击进入重新合成")
@@ -1075,14 +1089,21 @@ def handle_discovery_select(task: TriggerTask):
     before_texts = [_get_region_text(task, region) for region in option_regions]
     after_texts = ["", "", ""]
     if blacklist:
-        for region in option_regions:
-            cx = (region[0] + region[2]) / 2
-            task.swipe_relative(cx, 0.76, cx, 0.56, duration=0.35)
-            task.sleep(0.2)
-        task.sleep(0.25)
-        task.next_frame()
-        task.all_texts = _simplify_texts(task.ocr())
-        after_texts = [_get_region_text(task, region) for region in option_regions]
+        need_swipe = set()
+        for index, option_text in enumerate(before_texts):
+            level_match = _match_storage_data_value(task, option_text)
+            if level_match and int(level_match.group(1)) >= required_level:
+                if not _match_blacklisted_affix(option_text, blacklist):
+                    need_swipe.add(index)
+        if need_swipe:
+            for index in sorted(need_swipe):
+                region = option_regions[index]
+                cx = (region[0] + region[2]) / 2
+                _scroll_affix_region(task, cx, 0.76, 0.45, scroll_amount=-5)
+            task.next_frame()
+            task.all_texts = _simplify_texts(task.ocr())
+            for index in need_swipe:
+                after_texts[index] = _get_region_text(task, option_regions[index])
 
     candidates = []
     for index, region in enumerate(option_regions):
