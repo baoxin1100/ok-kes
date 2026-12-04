@@ -580,23 +580,38 @@ def handle_zero_system_initial_page(task: TriggerTask):
     task.log_info("检测到零式系统初始页面")
     _clear_trauma_run_state(task)
     _discard_restored_run_state_if_new_run(task, "零式系统初始页面")
-    value_text = _get_region_text(task, (0.685, 0.317, 0.980, 0.825))
+    value_text = _get_region_text(task, (0.685, 0.317, 0.980, 0.860))
     value_match = _match_storage_data_value(task, value_text)
     required_level = int(
         _get_config_value(task, "存储数据保存上限大于多少", 120)
     )
+    blacklist = _get_chaos_affix_blacklist(task)
+    combined_affix_text = value_text
+    if blacklist:
+        task.swipe_relative(0.83, 0.80, 0.83, 0.56, duration=0.35)
+        task.sleep(0.4)
+        task.next_frame()
+        task.all_texts = _simplify_texts(task.ocr())
+        scrolled_text = _get_region_text(task, (0.685, 0.55, 0.980, 0.870))
+        combined_affix_text = f"{value_text}\n{scrolled_text}"
+
+    data_value_level = None
     if value_match:
         data_value_level = int(value_match.group(1))
         task.log_info(
-            f"零式系统当前存储数据保存上限={data_value_level}，"
+            f"零号系统当前存储数据保存上限={data_value_level}，"
             f"要求大于等于{required_level}"
         )
         if data_value_level >= required_level:
-            return False
+            hit_kw = _match_blacklisted_affix(combined_affix_text, blacklist)
+            if not hit_kw:
+                return False
+            task.log_info(f"零号系统当前法典词条命中黑名单「{hit_kw}」，点击进入重新合成")
     else:
-        task.log_info(f"零式系统未识别到存储数据保存上限，区域文本=「{value_text}」")
+        task.log_info(f"零号系统未识别到存储数据保存上限，区域文本=「{value_text}」")
 
-    task.log_info("存储数据保存上限未达要求，点击进入重新合成")
+    if data_value_level is None or data_value_level < required_level:
+        task.log_info("存储数据保存上限未达要求，点击进入重新合成")
     _move_and_click(task, 0.968, 0.153)
     task.sleep(1)
     return True
