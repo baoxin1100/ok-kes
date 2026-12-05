@@ -3660,6 +3660,26 @@ def handle_equipment(task: TriggerTask):
             feature_name="target_member_tiny",
         )
         tracks_target_member = "刷存档主战员" in getattr(task, "default_config", {})
+        if (
+            tracks_target_member
+            and target_member_index is None
+            and _has_valid_target_member_feature(task, "target_member_tiny")
+        ):
+            task.log_info("安装装备页面: 首次未匹配到目标主战员头像，等待0.5秒后刷新帧重试一次")
+            task.sleep(0.5)
+            task.next_frame()
+            task.all_texts = _simplify_texts(task.ocr())
+            lv_texts = _find_member_level_tags(
+                task,
+                (0.609, 0.290, 0.652, 0.789),
+                page="安装装备页面",
+            )
+            target_member_index = _find_target_member_index(
+                task,
+                lv_texts,
+                (0.607, 0.192, 0.739, 0.856),
+                feature_name="target_member_tiny",
+            )
         preferred_member_index = (
             target_member_index if tracks_target_member else (0 if lv_texts else None)
         )
@@ -4474,7 +4494,9 @@ def handle_event_task(task: TriggerTask):
         left, top, right, bottom = event_task["description_region"]
         description_x = (left + right) / 2
         description_y = (top + bottom) / 2
+        task._last_change_time = time.time()
         _move_and_click(task, description_x, description_y)
+        task._last_change_time = time.time()
 
     # 「精密加工记忆 / 雕琢记忆」事件：未进入过时优先进入雕琢记忆；进入过且出来后持续选择离开（需两次点击确认）结束事件
     event_status = getattr(task, "node_status", {})
@@ -4549,12 +4571,14 @@ def handle_event_task(task: TriggerTask):
     if reward_features:
         task.log_info(f"检测到事件任务区域中有{reward_features[0].name}特征，优先点击")
         reward_feature = reward_features[0]
+        task._last_change_time = time.time()
         _move_and_click(
             task,
             (reward_feature.x + reward_feature.width / 2) / task.width,
             (reward_feature.y + reward_feature.height / 2) / task.height,
         )
         task.sleep(2)
+        task._last_change_time = time.time()
         return True
 
     upper_event_task = next(
@@ -4920,7 +4944,8 @@ def handle_route_selection(task: TriggerTask):
                 f"但当前仅识别到{len(visible_nodes)}个节点，改用优先级兜底"
             )
     else:
-        task.log_info("小地图路线规划失败，改用当前节点的路线优先级兜底")
+        if (map_info and map_info.get("nodes")) or len(visible_nodes) > 1:
+            task.log_info("小地图路线规划失败，改用当前节点的路线优先级兜底")
 
     if node is None:
         node = sorted(nodes, key=sort_key)[0]

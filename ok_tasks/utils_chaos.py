@@ -479,6 +479,11 @@ def _reset_season_observe_state(task: TriggerTask):
     task._season_observe_exhausted = False
 
 
+def _format_affix_log_text(text: str) -> str:
+    """将多行词条文本格式化为单行日志字符串。"""
+    return " | ".join(line.strip() for line in (text or "").splitlines() if line.strip())
+
+
 def handle_season_chaos_initial_page(task: TriggerTask):
     """赛季卡厄思初始页面：存储数据价值层级(pt)不足时再次观测，含赛季货币不足与防卡死保护。"""
     title_text = _get_region_text(task, (0.075, 0.014, 0.305, 0.090))
@@ -533,6 +538,9 @@ def handle_season_chaos_initial_page(task: TriggerTask):
             if blacklisted_kw:
                 task.log_info(f"赛季卡厄思初始页面：词条命中黑名单「{blacklisted_kw}」，准备再次观测刷新")
         if not blacklisted_kw:
+            task.log_info(
+                f"赛季卡厄思初始页面：当前词条={_format_affix_log_text(combined_affix_text)}"
+            )
             _reset_season_observe_state(task)
             return False
 
@@ -625,6 +633,7 @@ def handle_zero_system_initial_page(task: TriggerTask):
         )
         if data_value_level >= required_level:
             hit_kw = _match_blacklisted_affix(value_text, blacklist) if blacklist else None
+            scrolled_text = value_text
             if not hit_kw and blacklist:
                 prev_scrolled = value_text
                 for scroll_idx in range(2):
@@ -643,6 +652,14 @@ def handle_zero_system_initial_page(task: TriggerTask):
                         break
                     prev_scrolled = scrolled_text
             if not hit_kw:
+                final_affix_text = (
+                    f"{value_text}\n{scrolled_text}"
+                    if scrolled_text != value_text
+                    else value_text
+                )
+                task.log_info(
+                    f"零号系统主界面：当前法典词条={_format_affix_log_text(final_affix_text)}"
+                )
                 return False
             task.log_info(f"零号系统当前法典词条命中黑名单「{hit_kw}」，点击进入重新合成")
     else:
